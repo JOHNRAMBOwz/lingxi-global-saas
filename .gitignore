@@ -24,3 +24,9 @@ desktop.ini
 # Optional large local assets (keep repo lean for Streamlit Cloud)
 screenshots/
 *.pdf
+prompt_compare/
+prompt_compare_v25/
+prompt_compare_v30/
+prompt_compare_v31/
+build_*_pdf*.py
+rebuild_*pdf*.py
