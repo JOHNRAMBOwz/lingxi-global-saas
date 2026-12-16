@@ -328,12 +328,17 @@ def compile_deep_prompt(
     return shot_1, shot_2, full_prompt
 
 
-def apply_pill_to_input(pill_key: str, input_key: str, preset_map: dict, selected):
-    """点击芯片后把对应英文工业描述写入可编辑输入框。"""
-    last_key = f"_last_{pill_key}"
-    if selected and st.session_state.get(last_key) != selected:
-        st.session_state[input_key] = preset_map.get(selected, selected)
-        st.session_state[last_key] = selected
+def render_chip_grid(preset_map: dict, input_key: str, prefix: str, cols: int = 2):
+    """窄栏友好：两列换行芯片按钮，全部可见可点，点击后填入输入框。"""
+    labels = list(preset_map.keys())
+    for row_start in range(0, len(labels), cols):
+        row = labels[row_start : row_start + cols]
+        columns = st.columns(cols)
+        for i, label in enumerate(row):
+            with columns[i]:
+                if st.button(label, key=f"{prefix}_chip_{row_start + i}", use_container_width=True):
+                    st.session_state[input_key] = preset_map[label]
+                    st.rerun()
 
 
 def render_quick_add_form(prefix: str):
@@ -622,16 +627,10 @@ with tab2:
                 "ASMR 沉浸感官 (Tactile Sensory)",
             ],
         )
-        st.caption("推荐调色芯片（点击填入，可继续自由改写）")
+        st.caption("推荐调色芯片（全部可见，点击填入，可继续自由改写）")
         if "custom_grade_input" not in st.session_state:
             st.session_state.custom_grade_input = ""
-        grade_chip = st.pills(
-            "调色预设",
-            options=list(GRADE_PRESETS.keys()),
-            key="grade_pills",
-            label_visibility="collapsed",
-        )
-        apply_pill_to_input("grade_pills", "custom_grade_input", GRADE_PRESETS, grade_chip)
+        render_chip_grid(GRADE_PRESETS, "custom_grade_input", "grade", cols=2)
         custom_grade = st.text_input(
             "🎨 自定义调色与光影细节微调（选填，如：加州午后暖阳、复古冷调胶片）",
             key="custom_grade_input",
@@ -647,16 +646,10 @@ with tab2:
                 "高端低调开箱 (Luxury Reveal)",
             ],
         )
-        st.caption("推荐开场动作芯片（点击填入，可继续自由改写）")
+        st.caption("推荐开场动作芯片（全部可见，点击填入，可继续自由改写）")
         if "custom_hook_input" not in st.session_state:
             st.session_state.custom_hook_input = ""
-        hook_chip = st.pills(
-            "钩子动作预设",
-            options=list(HOOK_ACTION_PRESETS.keys()),
-            key="hook_pills",
-            label_visibility="collapsed",
-        )
-        apply_pill_to_input("hook_pills", "custom_hook_input", HOOK_ACTION_PRESETS, hook_chip)
+        render_chip_grid(HOOK_ACTION_PRESETS, "custom_hook_input", "hook", cols=2)
         custom_hook_action = st.text_input(
             "⚡ 前3秒具体开场动作/台词脚本（选填，如：把商品狠狠摔在地毯上）",
             key="custom_hook_input",
