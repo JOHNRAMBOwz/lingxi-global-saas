@@ -238,11 +238,33 @@ with st.sidebar:
     
     st.divider()
     
-    license_key = st.text_input("🔑 企业席位授权码", value="LX-VIP-2026", type="password")
-    if license_key in ["LX-VIP-2026", "admin888"]:
-        st.success("✅ 企业专业版席位已激活")
+    st.markdown("#### 🔐 席位授权验证")
+    license_key = st.text_input("🔑 企业席位激活码 (License Key)", value="LX-PRO-2026", type="password")
+    valid_tokens = ["LX-PRO-2026", "LX-8888"]
+    if license_key in valid_tokens:
+        st.markdown(
+            """
+            <div style="
+                background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+                border: 1px solid #334155;
+                border-radius: 8px;
+                padding: 12px 14px;
+                margin: 8px 0 4px 0;
+                color: #E2E8F0;
+                font-size: 13px;
+                font-weight: 600;
+            ">
+                🟢 灵希海外 · 尊享企业版席位已激活 (PRO-2026)
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.expander("查看席位权限与节点状态"):
+            st.caption("• 授权版本: 灵希海外 Enterprise v2.4")
+            st.caption("• 算力节点: US-West-2 美区加速中枢")
+            st.caption("• 导出权限: 豆包/飞书报价表双轨支持")
     else:
-        st.error("❌ 授权码失效，请联系管理员续费")
+        st.error("❌ 激活码无效，请联系管理员续费（管理员微信号：azxc139210）")
         st.stop()
         
     st.divider()
