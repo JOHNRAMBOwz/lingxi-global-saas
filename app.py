@@ -239,17 +239,31 @@ with st.sidebar:
     st.divider()
     
     st.markdown("#### 🔐 席位授权验证")
+    if "license_ok" not in st.session_state:
+        st.session_state.license_ok = False
+    if "license_error" not in st.session_state:
+        st.session_state.license_error = False
+
+    valid_tokens = ["LX-PRO-2026", "LX-8888"]
     license_key = st.text_input(
         "🔑 企业席位激活码 (License Key)",
         value="",
         type="password",
         placeholder="请手动输入激活码",
-        autocomplete="off",
+        autocomplete="new-password",
+        key="license_input",
     )
-    valid_tokens = ["LX-PRO-2026", "LX-8888"]
-    license_ok = license_key.strip() in valid_tokens
+    confirm_clicked = st.button("✅ 确认激活并进入系统", type="primary", use_container_width=True)
 
-    if license_ok:
+    if confirm_clicked:
+        if license_key.strip() in valid_tokens:
+            st.session_state.license_ok = True
+            st.session_state.license_error = False
+        else:
+            st.session_state.license_ok = False
+            st.session_state.license_error = True
+
+    if st.session_state.license_ok:
         st.markdown(
             """
             <div style="
@@ -272,13 +286,15 @@ with st.sidebar:
             st.caption("• 算力节点: US-West-2 美区加速中枢")
             st.caption("• 导出权限: 豆包/飞书报价表双轨支持")
     else:
-        st.warning("⚠️ 请输入有效激活码后进入系统")
+        st.warning("⚠️ 请输入激活码，并点击下方「确认激活并进入系统」")
         st.info("🛒 购买密钥请添加管理员微信：**azxc139210**")
+        if st.session_state.license_error:
+            st.error("❌ 激活码无效，请联系管理员续费（管理员微信号：azxc139210）")
 
 # 未授权：拦截主内容，仅展示购买引导
-if not license_ok:
+if not st.session_state.license_ok:
     st.markdown('<div class="main-header">⚡ 灵希海外 · 企业席位授权门禁</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">本系统为付费企业席位产品，请先在左侧输入激活码后再使用</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">本系统为付费企业席位产品，请先在左侧输入激活码并点击确认后再使用</div>', unsafe_allow_html=True)
     st.markdown(
         """
         <div style="
@@ -291,7 +307,7 @@ if not license_ok:
         ">
             <div style="font-size:18px;font-weight:700;margin-bottom:10px;">🔒 访问已锁定</div>
             <div style="color:#94A3B8;font-size:14px;line-height:1.7;">
-                未输入正确激活码前，无法查看爆品雷达、AI 分镜与报价导出功能。<br/>
+                请在左侧输入激活码，然后点击「确认激活并进入系统」。<br/>
                 如需开通席位，请添加管理员微信购买密钥：
             </div>
             <div style="
@@ -309,8 +325,6 @@ if not license_ok:
         """,
         unsafe_allow_html=True,
     )
-    if license_key.strip():
-        st.error("❌ 激活码无效，请联系管理员续费（管理员微信号：azxc139210）")
     st.stop()
 
 with st.sidebar:
