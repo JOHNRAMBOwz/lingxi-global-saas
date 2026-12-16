@@ -239,9 +239,17 @@ with st.sidebar:
     st.divider()
     
     st.markdown("#### 🔐 席位授权验证")
-    license_key = st.text_input("🔑 企业席位激活码 (License Key)", value="LX-PRO-2026", type="password")
+    license_key = st.text_input(
+        "🔑 企业席位激活码 (License Key)",
+        value="",
+        type="password",
+        placeholder="请手动输入激活码",
+        autocomplete="off",
+    )
     valid_tokens = ["LX-PRO-2026", "LX-8888"]
-    if license_key in valid_tokens:
+    license_ok = license_key.strip() in valid_tokens
+
+    if license_ok:
         st.markdown(
             """
             <div style="
@@ -264,11 +272,49 @@ with st.sidebar:
             st.caption("• 算力节点: US-West-2 美区加速中枢")
             st.caption("• 导出权限: 豆包/飞书报价表双轨支持")
     else:
+        st.warning("⚠️ 请输入有效激活码后进入系统")
+        st.info("🛒 购买密钥请添加管理员微信：**azxc139210**")
+
+# 未授权：拦截主内容，仅展示购买引导
+if not license_ok:
+    st.markdown('<div class="main-header">⚡ 灵希海外 · 企业席位授权门禁</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">本系统为付费企业席位产品，请先在左侧输入激活码后再使用</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div style="
+            background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+            border: 1px solid #334155;
+            border-radius: 10px;
+            padding: 28px 24px;
+            margin-top: 12px;
+            color: #E2E8F0;
+        ">
+            <div style="font-size:18px;font-weight:700;margin-bottom:10px;">🔒 访问已锁定</div>
+            <div style="color:#94A3B8;font-size:14px;line-height:1.7;">
+                未输入正确激活码前，无法查看爆品雷达、AI 分镜与报价导出功能。<br/>
+                如需开通席位，请添加管理员微信购买密钥：
+            </div>
+            <div style="
+                margin-top:16px;
+                display:inline-block;
+                background:#0369A1;
+                color:#F0F9FF;
+                padding:10px 16px;
+                border-radius:8px;
+                font-size:16px;
+                font-weight:700;
+                letter-spacing:0.5px;
+            ">微信号：azxc139210</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if license_key.strip():
         st.error("❌ 激活码无效，请联系管理员续费（管理员微信号：azxc139210）")
-        st.stop()
-        
+    st.stop()
+
+with st.sidebar:
     st.divider()
-    
     categories = ["全部品类", "美妆个护", "轻奢珠宝", "3C数码", "外贸机械", "潮流箱包", "创意家居"]
     selected_category = st.selectbox("🎯 目标出海品类筛选", categories)
     
