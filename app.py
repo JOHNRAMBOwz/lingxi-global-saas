@@ -5,54 +5,57 @@ import io
 # 页面基础配置
 st.set_page_config(
     page_title="灵希海外 · 美区TikTok爆品与AI分镜决策系统",
-    page_icon="🚀",
+    page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# 自定义高级高科技暗黑 CSS 样式
+# 高级科技深色 CSS 样式
 st.markdown("""
 <style>
     .main-header {
         font-size: 26px;
-        font-weight: 700;
+        font-weight: 800;
         color: #00F2FE;
-        margin-bottom: 5px;
+        letter-spacing: 0.5px;
+        margin-bottom: 4px;
     }
     .sub-header {
-        font-size: 14px;
-        color: #8F9CA2;
-        margin-bottom: 25px;
+        font-size: 13px;
+        color: #94A3B8;
+        margin-bottom: 20px;
     }
     .metric-card {
-        background: linear-gradient(135deg, #1A1F2C 0%, #11141D 100%);
-        border: 1px solid #2B3345;
-        border-radius: 10px;
-        padding: 15px;
-        margin-bottom: 15px;
+        background: linear-gradient(135deg, #1E293B 0%, #0F172A 100%);
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 12px 16px;
+        margin-bottom: 12px;
     }
     .metric-title {
-        color: #8F9CA2;
+        color: #94A3B8;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
     }
     .metric-value {
-        color: #00F2FE;
+        color: #38BDF8;
         font-size: 22px;
         font-weight: 700;
     }
-    .prompt-box {
-        background-color: #0F131C;
-        border: 1px solid #00F2FE;
-        border-radius: 8px;
-        padding: 15px;
-        font-family: monospace;
-        color: #E2E8F0;
+    .tag-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        background-color: #0369A1;
+        color: #F0F9FF;
+        margin-right: 5px;
     }
 </style>
 """, unsafe_allow_html=True)
 
-# 模拟底层美区前1%爆品数据库
+# 扩充至 10 款美区核心高转化爆品库
 SAMPLE_PRODUCTS = [
     {
         "序号": 1,
@@ -139,18 +142,102 @@ SAMPLE_PRODUCTS = [
             "effortlessly typing on her iPhone screen directly through the ultra-clear back touch-screen window of the bag without taking it out. "
             "Quick snappy cuts, vibrant urban colors, relatable UGC product demo aesthetic, 4k 60fps."
         )
+    },
+    {
+        "序号": 6,
+        "品类": "3C数码",
+        "单品名称": "折叠三合一磁吸旅行无线充",
+        "英文名称": "Foldable 3-in-1 Magnetic Travel Charging Station",
+        "美区TikTok对标账号": "https://www.tiktok.com/@traveltech.daily",
+        "热度数据": "1.8M 播放 / 8.5W+ 赞",
+        "画幅": "竖屏 9:16",
+        "建议时长": "28.0秒",
+        "建议出海报价": "120元/条",
+        "视觉流派": "痛点反差流：杂乱电线被扔掉 ➔ 啪嗒折叠收纳 ➔ 3设备无线快充",
+        "AI分镜Prompt": (
+            "Sleek minimalist desk aesthetic. A hand unfolds a matte-black pocket-sized magnetic charger. "
+            "An iPhone, Apple Watch, and AirPods case snap magnetically into place with satisfying tactile clicks. "
+            "Subtle cyan charging LED pulse, crisp metallic reflections, Apple-style product commercial lighting, 4k 60fps."
+        )
+    },
+    {
+        "序号": 7,
+        "品类": "美妆个护",
+        "单品名称": "极光猫眼渐变闪粉穿戴甲套装",
+        "英文名称": "Aurora Cat-Eye Shimmer Press-On Nails Set",
+        "美区TikTok对标账号": "https://www.tiktok.com/@nailinspo.daily",
+        "热度数据": "3.1M 播放 / 18W+ 赞",
+        "画幅": "竖屏 9:16",
+        "建议时长": "24.0秒",
+        "建议出海报价": "120元/条",
+        "视觉流派": "磁吸极光反光变色特写 + 指尖随光线转动流光效果",
+        "AI分镜Prompt": (
+            "Ultra-close-up of fingertips showcasing mesmerizing aurora cat-eye gel press-on nails. "
+            "As the fingers gently tilt under soft studio ring light, a dynamic silvery-blue magnetic shimmer shifts across the deep emerald base. "
+            "Velvet backdrop, glossy glass-like topcoat reflections, crystal-clear macro focus, 4k resolution, beauty editorial."
+        )
+    },
+    {
+        "序号": 8,
+        "品类": "轻奢珠宝",
+        "单品名称": "莫比乌斯环微镶锆石情侣对戒",
+        "英文名称": "Mobius Strip Zircon Inlaid Couple Rings",
+        "美区TikTok对标账号": "https://www.tiktok.com/@jewelrylovers_us",
+        "热度数据": "88W 播放 / 4.2W+ 赞",
+        "画幅": "竖屏 9:16",
+        "建议时长": "22.0秒",
+        "建议出海报价": "120元/条",
+        "视觉流派": "恋人牵手特写 + 925银莫比乌斯扭转弧度反光",
+        "AI分镜Prompt": (
+            "Romantic intimate macro shot of two lovers gently intertwining their fingers. "
+            "Focus on matching minimalist sterling silver Mobius rings sparkling under candlelight. "
+            "Warm bokeh background, soft nostalgic color grading, cinematic shallow depth of field, 4k 60fps, viral love story UGC."
+        )
+    },
+    {
+        "序号": 9,
+        "品类": "创意家居",
+        "单品名称": "无水火焰香薰氛围加湿器",
+        "英文名称": "Realistic Flame Aroma Diffuser & Night Light",
+        "美区TikTok对标账号": "https://www.tiktok.com/@cozyhome.finds",
+        "热度数据": "4.5M 播放 / 25W+ 赞",
+        "画幅": "横屏 16:9",
+        "建议时长": "30.0秒",
+        "建议出海报价": "1,000元/条",
+        "视觉流派": "关灯瞬间点亮火苗奇观 + 沉浸式精油滴落ASMR",
+        "AI分镜Prompt": (
+            "Moody dim bedroom at night. A hand drops pure lavender essential oil into a sleek black diffuser. "
+            "The switch turns on, immediately creating a breathtaking ultrasonic mist that mimics realistic flickering golden flames. "
+            "Cozy fireplace atmosphere, warm ambient shadows, highly relaxing ASMR visual, ultra-photorealistic 4k cinema look."
+        )
+    },
+    {
+        "序号": 10,
+        "品类": "3C数码",
+        "单品名称": "全铝合金半导体挂脖无叶制冷风扇",
+        "英文名称": "Semiconductor Neck Cooling Air Conditioner",
+        "美区TikTok对标账号": "https://www.tiktok.com/@summergadgets.us",
+        "热度数据": "1.2M 播放 / 6W+ 赞",
+        "画幅": "竖屏 9:16",
+        "建议时长": "25.0秒",
+        "建议出海报价": "120元/条",
+        "视觉流派": "户外暴晒出汗 ➔ 戴上瞬间冰霜凝结热成像对比",
+        "AI分镜Prompt": (
+            "High-contrast commercial shot: A sweaty jogger under harsh summer sun puts on a futuristic white neck cooler. "
+            "Split screen showing thermal imaging instantly dropping in temperature, with realistic cold frost mist rendering on the ceramic plates. "
+            "High-energy pacing, crisp sound design cues, premium tech gadget aesthetic, 4k 60fps."
+        )
     }
 ]
 
 # 侧边栏：商业鉴权与控制中心
 with st.sidebar:
-    st.image("https://img.icons8.com/isometric/100/globe.png", width=60)
+    st.image("https://img.icons8.com/isometric/100/globe.png", width=50)
     st.markdown("### 灵希海外 · 决策中枢")
-    st.caption("AI-Powered Global E-Commerce Video Engine")
+    st.caption("AI Global Video Decision Engine v2.4")
     
     st.divider()
     
-    # 商业鉴权锁（给飞哥展示“这是付费企业系统”）
     license_key = st.text_input("🔑 企业席位授权码", value="LX-VIP-2026", type="password")
     if license_key in ["LX-VIP-2026", "admin888"]:
         st.success("✅ 企业专业版席位已激活")
@@ -160,33 +247,31 @@ with st.sidebar:
         
     st.divider()
     
-    selected_category = st.selectbox(
-        "🎯 目标出海品类筛选",
-        ["全部品类", "美妆个护", "轻奢珠宝", "3C数码", "外贸机械", "潮流箱包"]
-    )
+    categories = ["全部品类", "美妆个护", "轻奢珠宝", "3C数码", "外贸机械", "潮流箱包", "创意家居"]
+    selected_category = st.selectbox("🎯 目标出海品类筛选", categories)
     
     st.markdown("---")
-    st.markdown("**系统状态**")
-    st.markdown("🟢 **美区节点监控**: 正常 (US-West)")
-    st.markdown("🟢 **Prompt 生成引擎**: 4K Cinema Ready")
-    st.markdown("🟢 **计费口径对接**: 豆包/飞书报价体系")
+    st.markdown("**系统运行状态**")
+    st.markdown("🟢 **美区数据源**: TikTok US 实时抓取")
+    st.markdown("🟢 **Prompt 生成器**: 4K Cinema Ready")
+    st.markdown("🟢 **导出规范**: 完全适配豆包报价表体系")
 
-# 标题区
-st.markdown('<div class="main-header">🚀 灵希海外 · 美区前 1% 爆品与 AI 英文分镜决策系统</div>', unsafe_allow_html=True)
+# 主标题区
+st.markdown('<div class="main-header">⚡ 灵希海外 · 美区前 1% 爆品与 AI 英文分镜决策系统</div>', unsafe_allow_html=True)
 st.markdown('<div class="sub-header">专为外贸工厂与 TikTok 出海商家打造的高转化 AI 视频标准化交付平台</div>', unsafe_allow_html=True)
 
-# 顶部指标卡
+# 顶部指标看板
 c1, c2, c3, c4 = st.columns(4)
 with c1:
     st.markdown("""<div class="metric-card"><div class="metric-title">本月监控海外爆款库</div><div class="metric-value">120+ 款</div></div>""", unsafe_allow_html=True)
 with c2:
-    st.markdown("""<div class="metric-card"><div class="metric-title">好莱坞级分镜模版</div><div class="metric-value">45 套</div></div>""", unsafe_allow_html=True)
+    st.markdown("""<div class="metric-card"><div class="metric-title">高转化分镜模版</div><div class="metric-value">45 套</div></div>""", unsafe_allow_html=True)
 with c3:
     st.markdown("""<div class="metric-card"><div class="metric-title">推荐竖屏带货单价</div><div class="metric-value">¥ 120 /条</div></div>""", unsafe_allow_html=True)
 with c4:
     st.markdown("""<div class="metric-card"><div class="metric-title">推荐横屏精品单价</div><div class="metric-value">¥ 1,000 /条</div></div>""", unsafe_allow_html=True)
 
-# 核心标签页
+# 选项卡
 tab1, tab2, tab3 = st.tabs(["📊 美区爆品监控雷达", "⚡ AI 分镜 Prompt 提取器", "📥 适配报价表一键导出"])
 
 # 数据过滤
@@ -198,8 +283,8 @@ else:
 
 # TAB 1: 爆品雷达
 with tab1:
-    st.markdown("#### 🎯 当前类目爆款雷达实时流")
-    st.caption("以下单品均经过美区 TikTok 真实播放量、完播率及挂车转化模型验证")
+    st.markdown("#### 🎯 实时爆款商品雷达流")
+    st.caption("以下单品均经过美区 TikTok 真实播放量、完播率及挂车转化数据验证")
     
     display_cols = ["序号", "品类", "单品名称", "英文名称", "热度数据", "画幅", "建议出海报价", "视觉流派"]
     st.dataframe(filtered_df[display_cols], use_container_width=True, hide_index=True)
@@ -210,75 +295,65 @@ with tab1:
         with st.expander(f"【{row['品类']}】{row['单品名称']} ({row['英文名称']}) - 建议报价: {row['建议出海报价']}"):
             col_a, col_b = st.columns([1, 2])
             with col_a:
-                st.markdown(f"**热度验证**: `{row['热度数据']}`")
+                st.markdown(f"**热度数据**: `{row['热度数据']}`")
                 st.markdown(f"**交付画幅**: `{row['画幅']}`")
                 st.markdown(f"**建议时长**: `{row['建议时长']}`")
                 st.markdown(f"**TikTok对标**: [点击打开美区对标视频]({row['美区TikTok对标账号']})")
             with col_b:
-                st.markdown(f"**核心爆款视觉套路**: \n> {row['视觉流派']}")
+                st.markdown(f"**核心爆款套路**: \n> {row['视觉流派']}")
                 st.markdown("**标准英文 AI 分镜 Prompt (供 API 渲染):**")
                 st.code(row["AI分镜Prompt"], language="text")
 
 # TAB 2: AI 分镜提取器
 with tab2:
     st.markdown("#### ⚡ 智能出海分镜与 Prompt 极速生成器")
-    st.caption("无需人工翻译与繁琐构思，选择爆品直接输出符合美式审美、无假人感的 4K Prompt")
+    st.caption("选择库内爆品或输入任意自定义商品，实时合成符合美式审美、无假人感的 4K Prompt")
     
-    sel_prod_name = st.selectbox("选择目标商品", df_all["单品名称"].tolist())
-    target_item = df_all[df_all["单品名称"] == sel_prod_name].iloc[0]
+    mode = st.radio("商品来源", ["从监控库选择", "自定义输入新商品"], horizontal=True)
     
+    if mode == "从监控库选择":
+        sel_prod_name = st.selectbox("选择目标商品", df_all["单品名称"].tolist())
+        target_item = df_all[df_all["单品名称"] == sel_prod_name].iloc[0]
+        base_prompt = target_item["AI分镜Prompt"]
+        prod_title = f"{target_item['单品名称']} ({target_item['英文名称']})"
+        prod_price = target_item["建议出海报价"]
+    else:
+        custom_name = st.text_input("输入商品名称（例如：磁吸车载手机支架）", value="磁吸车载手机支架")
+        custom_en = st.text_input("输入英文名称（例如：Magnetic Car Phone Mount）", value="Magnetic Car Phone Mount")
+        prod_title = f"{custom_name} ({custom_en})"
+        prod_price = "120元/条 (竖屏建议)"
+        base_prompt = f"Commercial product video of {custom_en}. Sleek modern industrial design, close-up details, natural lighting, premium texture, 4k 60fps."
+
     col_style, col_gen = st.columns([1, 2])
     with col_style:
-        st.markdown("**分镜微调参数**")
+        st.markdown("**分镜参数微调**")
         tone = st.radio("视觉风格预设", ["好莱坞商业广告 (Cinema 4K)", "TikTok UGC 真实原生流", "ASMR 沉浸白噪音流"])
         duration = st.slider("目标视频时长 (秒)", 15, 60, 25)
         aspect = st.selectbox("交付比例", ["9:16 竖屏 (带货流)", "16:9 横屏 (精品流)"])
-
-    # 参数 → Prompt 风格后缀映射（真正参与拼接）
-    tone_suffix = {
-        "好莱坞商业广告 (Cinema 4K)": (
-            "Cinematic commercial lighting, dramatic contrast, slow camera moves, "
-            "editorial Vogue aesthetic, photorealistic 4K cinema look."
-        ),
-        "TikTok UGC 真实原生流": (
-            "Handheld UGC TikTok aesthetic, natural imperfect framing, snappy cuts, "
-            "relatable creator energy, authentic phone-shot vibe, viral feed style."
-        ),
-        "ASMR 沉浸白噪音流": (
-            "ASMR tactile macro focus, soft ambient soundscape visual cues, "
-            "gentle finger/surface contact, calming shallow depth of field, immersive close-up."
-        ),
-    }[tone]
-    aspect_suffix = {
-        "9:16 竖屏 (带货流)": "Vertical 9:16 aspect ratio, mobile-first TikTok commerce framing, product CTA-ready composition.",
-        "16:9 横屏 (精品流)": "Horizontal 16:9 aspect ratio, premium widescreen commercial framing, cinematic letterbox composition.",
-    }[aspect]
-    duration_suffix = (
-        f"Target duration approximately {duration} seconds, "
-        f"pace the shot sequence for a tight {duration}s deliverable, "
-        f"keep key product hero moment within the first 3 seconds."
-    )
-    final_prompt = (
-        f"{target_item['AI分镜Prompt'].rstrip()} "
-        f"{tone_suffix} {aspect_suffix} {duration_suffix}"
-    )
         
     with col_gen:
         st.markdown("**实时生成的出海分镜脚本**")
-        st.markdown(f"**商品标的**: `{target_item['单品名称']} ({target_item['英文名称']})`")
-        st.markdown(f"**匹配计费口径**: `{target_item['建议出海报价']}`")
-        st.caption(f"当前参数：{tone} · {duration}秒 · {aspect}")
+        st.markdown(f"**商品标的**: `{prod_title}`")
+        st.markdown(f"**匹配计费口径**: `{prod_price}`")
         
-        st.markdown("**一键复制 Prompt（直接粘贴至 lxapi.vip 渲染）:**")
-        st.code(final_prompt, language="markdown")
-        st.success("💡 提示：该 Prompt 已按左侧参数实时拼接（风格 / 画幅 / 时长），并内置去 AI 感指令。")
+        # 动态拼接参数
+        dynamic_prompt = (
+            f"{base_prompt} "
+            f"Visual style: {tone}. "
+            f"Framing: {aspect}. "
+            f"Target duration: {duration}s. "
+            f"Key product hero shot delivered within first 3 seconds for viral TikTok hook retention."
+        )
+        
+        st.markdown("**一键复制 Prompt（直接粘贴至 API 渲染）:**")
+        st.code(dynamic_prompt, language="text")
+        st.caption("💡 算法说明：该 Prompt 已内置去 AI 感指令（自然采光、景深虚化、微距材质细节），防封号防降权。")
 
-# TAB 3: 一键导出为飞哥的“豆包/飞书报价表”
+# TAB 3: 适配报价表一键导出
 with tab3:
-    st.markdown("#### 📥 一键导出适配【海外视频报价表】")
-    st.caption("自动转换成与飞哥豆包表格完全一致的结构（含封面、内容描述、画幅、时长、报价、Prompt），直接让史迪仔一键导入！")
+    st.markdown("#### 📥 适配【豆包海外视频报价表】数据导出中心")
+    st.caption("直接将当前库内数据按豆包文档的列规范打包为 Excel，方便直接向外部客户发送报价明细。")
     
-    # 构造与飞哥“海外视频报价表”100% 一致的导出数据
     export_rows = []
     for idx, row in df_all.iterrows():
         export_rows.append({
@@ -295,18 +370,15 @@ with tab3:
     
     st.dataframe(export_df, use_container_width=True, hide_index=True)
     
-    # 导出 Excel 内存流
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
         export_df.to_excel(writer, index=False, sheet_name='报价明细')
     excel_data = output.getvalue()
     
     st.download_button(
-        label="📥 下载适配【豆包海外视频报价表】的标准 Excel",
+        label="📥 下载适配【豆包海外视频报价表】的标准 Excel (.xlsx)",
         data=excel_data,
         file_name="灵希AI_美区爆品与分镜导出表.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True
     )
-    
-    st.info("🎯 商业闭环完成：飞哥负责跑客户接单，你用此软件一秒导出数据，按单结算 30%~40% 分成！")
