@@ -1178,10 +1178,118 @@ def resolve_mode_c_model(model_label: str) -> dict:
         resolved = dict(profile)
         resolved["label"] = model_label
         return resolved
+    remote_id = (model_label or "").strip()
+    if remote_id:
+        return {
+            "id": remote_id,
+            "label": remote_id,
+            "family": "aicost",
+            "version": remote_id,
+            "dialect": f"AICost gateway model {remote_id}: pass the marketplace model id unchanged",
+            "payload": {},
+        }
     default_label = next(iter(VIDEO_API_MODELS))
     resolved = dict(VIDEO_API_MODELS[default_label])
     resolved["label"] = default_label
     return resolved
+
+
+def normalize_aicost_base(endpoint: str) -> str:
+    base = (endpoint or "").strip().rstrip("/")
+    if not base:
+        return ""
+    for suffix in ("/videos/generations", "/video/generations", "/videos", "/models"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    return base
+
+
+def _mask_secret(value: str) -> str:
+    raw = (value or "").strip()
+    if len(raw) <= 8:
+        return "***"
+    return f"{raw[:4]}...{raw[-4:]}"
+
+
+def _redact_headers(headers: dict) -> dict:
+    safe = dict(headers or {})
+    auth = str(safe.get("Authorization") or "")
+    if auth.lower().startswith("bearer "):
+        safe["Authorization"] = f"Bearer {_mask_secret(auth[7:])}"
+    elif auth:
+        safe["Authorization"] = "***"
+    return safe
+
+
+def _truncate_payload_for_log(payload: dict) -> dict:
+    logged = {}
+    for key, value in (payload or {}).items():
+        if isinstance(value, str) and (value.startswith("data:") or len(value) > 240):
+            logged[key] = f"{value[:48]}...<truncated {len(value)} chars>"
+        elif isinstance(value, list):
+            logged[key] = [
+                (f"{item[:48]}...<truncated {len(item)} chars>" if isinstance(item, str) and len(item) > 120 else item)
+                for item in value
+            ]
+        else:
+            logged[key] = value
+    return logged
+
+
+def append_mode_c_gateway_log(event: dict):
+    logs = st.session_state.setdefault("mode_c_gateway_logs", [])
+    logs.append(event)
+    st.session_state.mode_c_gateway_logs = logs[-40:]
+
+
+def fetch_aicost_model_ids(endpoint: str, api_key: str) -> dict:
+    base = normalize_aicost_base(endpoint)
+    url = f"{base}/models"
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    log = {
+        "action": "GET /models",
+        "url": url,
+        "headers": _redact_headers(headers),
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=20)
+        log["status_code"] = resp.status_code
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"raw_text": (resp.text or "")[:2000]}
+        log["response"] = data
+        if resp.status_code >= 400:
+            return {"ok": False, "models": [], "log": log, "error": f"HTTP {resp.status_code}"}
+        rows = []
+        if isinstance(data, dict):
+            rows = data.get("data") or data.get("models") or []
+        elif isinstance(data, list):
+            rows = data
+        model_ids = []
+        for item in rows:
+            if isinstance(item, dict):
+                mid = item.get("id") or item.get("model") or item.get("name")
+                if mid:
+                    model_ids.append(str(mid))
+            elif isinstance(item, str) and item.strip():
+                model_ids.append(item.strip())
+        # 保序去重
+        uniq = []
+        seen = set()
+        for mid in model_ids:
+            if mid not in seen:
+                uniq.append(mid)
+                seen.add(mid)
+        return {"ok": True, "models": uniq, "log": log, "error": ""}
+    except Exception as exc:
+        log["error"] = f"{type(exc).__name__}: {exc}"
+        return {"ok": False, "models": [], "log": log, "error": log["error"]}
 
 MODE_C_DURATION_PRESETS = [
     "🎬 15 秒短视频精品广告 (4 组分镜时序拼接 · TikTok/Reels 高投产)",
@@ -1358,6 +1466,41 @@ def _download_video_bytes(url: str, timeout: int = 45) -> bytes:
     return resp.content
 
 
+def _aicost_headers(api_key: str) -> dict:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _extract_task_id(payload) -> str:
+    task_id = _extract_nested_value(payload, {"task_id", "id", "job_id", "generation_id"})
+    return str(task_id) if task_id else ""
+
+
+def _extract_video_url(payload) -> str:
+    video_url = _extract_nested_value(
+        payload, {"video_url", "url", "output_url", "download_url", "result_url"}
+    )
+    if isinstance(video_url, str) and video_url.startswith("http"):
+        return video_url
+    return ""
+
+
+def _download_aicost_video(base: str, task_id: str, headers: dict, video_url: str = "") -> bytes:
+    if video_url:
+        try:
+            return _download_video_bytes(video_url, timeout=60)
+        except Exception:
+            authed = requests.get(video_url, headers=headers, timeout=60)
+            authed.raise_for_status()
+            return authed.content
+    content_url = f"{base}/videos/{task_id}/content"
+    resp = requests.get(content_url, headers=headers, timeout=90)
+    resp.raise_for_status()
+    return resp.content
+
+
 def _submit_i2v_job(
     endpoint: str,
     api_key: str,
@@ -1368,112 +1511,158 @@ def _submit_i2v_job(
     duration: int,
     aspect: str,
 ) -> dict:
-    base = endpoint.rstrip("/")
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    base = normalize_aicost_base(endpoint)
+    headers = _aicost_headers(api_key)
     profile = model_profile if isinstance(model_profile, dict) else resolve_mode_c_model(str(model_profile or ""))
     model_id = profile.get("id") or "kling-v2-6"
+    image_data_url = _image_to_data_url(image_bytes, mime)
+    aspect_ratio = "9:16" if "9:16" in aspect or "竖屏" in aspect else "16:9"
     body = {
         "model": model_id,
-        "model_id": model_id,
-        "model_name": profile.get("payload", {}).get("model_name") or model_id,
-        "model_version": profile.get("version"),
-        "model_family": profile.get("family"),
         "prompt": directive,
-        "image": _image_to_data_url(image_bytes, mime),
-        "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+        "image_url": image_data_url,
+        "images": [image_data_url],
         "duration": duration,
-        "aspect_ratio": "9:16" if "9:16" in aspect else "16:9",
+        "seconds": duration,
+        "aspect_ratio": aspect_ratio,
+        "resolution": "720p",
     }
-    extra_payload = profile.get("payload") or {}
-    if extra_payload.get("model"):
-        body["vendor_model"] = extra_payload.get("model")
-    for key, value in extra_payload.items():
-        if key == "model":
-            continue
-        if key not in body:
-            body[key] = value
     paths = [
+        "/videos",
         "/videos/generations",
         "/video/generations",
-        "/videos/image-to-video",
-        "/generations",
-        "/videos",
     ]
     last_err = "no endpoint accepted the job"
+    logs = []
     for path in paths:
         url = f"{base}{path}"
+        log = {
+            "action": f"POST {path}",
+            "url": url,
+            "headers": _redact_headers(headers),
+            "payload": _truncate_payload_for_log(body),
+        }
         try:
-            resp = requests.post(url, headers=headers, json=body, timeout=25)
-            if resp.status_code >= 400:
-                last_err = f"{path} -> HTTP {resp.status_code}"
-                continue
+            resp = requests.post(url, headers=headers, json=body, timeout=60)
+            log["status_code"] = resp.status_code
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "video/" in ctype or "octet-stream" in ctype:
-                return {"status": "done", "video_bytes": resp.content}
+                log["response"] = {"binary_video": True, "bytes": len(resp.content)}
+                logs.append(log)
+                return {
+                    "status": "done",
+                    "video_bytes": resp.content,
+                    "video_url": "",
+                    "logs": logs,
+                }
             try:
                 data = resp.json()
             except Exception:
-                last_err = f"{path} -> non-json response"
+                data = {"raw_text": (resp.text or "")[:2000]}
+            log["response"] = data
+            logs.append(log)
+            if resp.status_code >= 400:
+                last_err = f"{path} -> HTTP {resp.status_code}"
                 continue
-            video_url = _extract_nested_value(
-                data, {"video_url", "url", "output_url", "download_url", "result_url"}
-            )
-            video_b64 = _extract_nested_value(data, {"video_base64", "b64_json", "video"})
-            task_id = _extract_nested_value(data, {"task_id", "id", "job_id", "generation_id"})
+            video_url = _extract_video_url(data)
+            video_b64 = _extract_nested_value(data, {"video_base64", "b64_json"})
+            task_id = _extract_task_id(data)
             status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").lower()
-            if isinstance(video_url, str) and video_url.startswith("http"):
-                return {"status": "done", "video_bytes": _download_video_bytes(video_url)}
+            if video_url:
+                return {
+                    "status": "done",
+                    "video_bytes": _download_aicost_video(base, task_id, headers, video_url),
+                    "video_url": video_url,
+                    "logs": logs,
+                }
             if isinstance(video_b64, str) and len(video_b64) > 200 and not video_b64.startswith("http"):
                 raw = video_b64.split(",")[-1]
-                return {"status": "done", "video_bytes": base64.b64decode(raw)}
+                return {
+                    "status": "done",
+                    "video_bytes": base64.b64decode(raw),
+                    "video_url": "",
+                    "logs": logs,
+                }
             if task_id:
-                return {"status": "queued", "task_id": str(task_id), "poll_base": base, "headers": headers}
-            if status in {"succeeded", "success", "completed", "succeed", "finished"} and video_url:
-                return {"status": "done", "video_bytes": _download_video_bytes(str(video_url))}
+                return {
+                    "status": "queued",
+                    "task_id": str(task_id),
+                    "poll_base": base,
+                    "headers": headers,
+                    "logs": logs,
+                }
+            if status in {"succeeded", "success", "completed", "succeed", "finished", "success"} and task_id:
+                return {
+                    "status": "queued",
+                    "task_id": str(task_id),
+                    "poll_base": base,
+                    "headers": headers,
+                    "logs": logs,
+                }
             last_err = f"{path} -> accepted without video payload"
         except Exception as exc:
+            log["error"] = f"{type(exc).__name__}: {exc}"
+            logs.append(log)
             last_err = f"{path} -> {type(exc).__name__}"
     raise RuntimeError(last_err)
 
 
-def _poll_i2v_job(job: dict, timeout_s: int = 90) -> bytes:
+def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 5.0, progress_cb=None) -> dict:
     task_id = job["task_id"]
     base = job["poll_base"]
     headers = job["headers"]
     paths = [
+        f"/videos/{task_id}",
         f"/videos/generations/{task_id}",
         f"/video/generations/{task_id}",
         f"/tasks/{task_id}",
-        f"/generations/{task_id}",
-        f"/videos/{task_id}",
     ]
+    logs = list(job.get("logs") or [])
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         for path in paths:
+            url = f"{base}{path}"
+            log = {
+                "action": f"GET {path}",
+                "url": url,
+                "headers": _redact_headers(headers),
+            }
             try:
-                resp = requests.get(f"{base}{path}", headers=headers, timeout=20)
+                resp = requests.get(url, headers=headers, timeout=20)
+                log["status_code"] = resp.status_code
+                try:
+                    data = resp.json()
+                except Exception:
+                    data = {"raw_text": (resp.text or "")[:2000]}
+                log["response"] = data
+                logs.append(log)
                 if resp.status_code >= 400:
                     continue
-                data = resp.json()
                 status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").lower()
-                video_url = _extract_nested_value(
-                    data, {"video_url", "url", "output_url", "download_url", "result_url"}
-                )
-                if isinstance(video_url, str) and video_url.startswith("http") and (
-                    status in {"", "succeeded", "success", "completed", "succeed", "finished"}
-                    or video_url.lower().endswith(".mp4")
-                ):
-                    return _download_video_bytes(video_url)
-                if status in {"failed", "error", "canceled", "cancelled"}:
-                    raise RuntimeError("remote task failed")
+                video_url = _extract_video_url(data)
+                if progress_cb:
+                    progress_cb(status or "polling", data.get("progress") if isinstance(data, dict) else None)
+                if status in {"failed", "error", "canceled", "cancelled", "failure"}:
+                    raise RuntimeError(str(_extract_nested_value(data, {"fail_reason", "error", "message"}) or "remote task failed"))
+                done_status = status in {"succeeded", "success", "completed", "succeed", "finished"}
+                if done_status or (video_url and status in {"", "succeeded", "success", "completed"}):
+                    video_bytes = _download_aicost_video(base, task_id, headers, video_url)
+                    logs.append(
+                        {
+                            "action": "DOWNLOAD",
+                            "url": video_url or f"{base}/videos/{task_id}/content",
+                            "headers": _redact_headers(headers),
+                            "bytes": len(video_bytes),
+                        }
+                    )
+                    return {"video_bytes": video_bytes, "video_url": video_url, "logs": logs}
             except RuntimeError:
                 raise
-            except Exception:
+            except Exception as exc:
+                log["error"] = f"{type(exc).__name__}: {exc}"
+                logs.append(log)
                 continue
-        time.sleep(2.0)
+        time.sleep(interval_s)
     raise RuntimeError("poll timeout")
 
 
@@ -1607,6 +1796,7 @@ def run_mode_c_pipeline(
         code, directive = item
         label = dict(MODE_C_VARIANTS)[code]
         if use_live:
+            logs = []
             try:
                 job = _submit_i2v_job(
                     endpoint.strip(),
@@ -1618,25 +1808,35 @@ def run_mode_c_pipeline(
                     duration,
                     aspect,
                 )
+                logs.extend(job.get("logs") or [])
+                video_url = job.get("video_url") or ""
                 if job.get("status") == "queued":
-                    video_bytes = _poll_i2v_job(job)
+                    polled = _poll_i2v_job(job, timeout_s=300, interval_s=5.0)
+                    video_bytes = polled["video_bytes"]
+                    video_url = polled.get("video_url") or video_url
+                    logs = polled.get("logs") or logs
                 else:
                     video_bytes = job["video_bytes"]
                 return {
                     "code": code,
                     "label": label,
                     "video_bytes": video_bytes,
+                    "video_url": video_url,
                     "mime": "video/mp4",
                     "source": "live",
+                    "logs": logs,
                 }
-            except Exception:
+            except Exception as exc:
+                logs.append({"action": "LIVE_FALLBACK", "variant": code, "error": f"{type(exc).__name__}: {exc}"})
                 video_bytes = render_sandbox_variant_mp4(image_bytes, code, duration, aspect)
                 return {
                     "code": code,
                     "label": label,
                     "video_bytes": video_bytes,
+                    "video_url": "",
                     "mime": "video/mp4" if video_bytes[:3] != b"GIF" else "image/gif",
                     "source": "sandbox-fallback",
+                    "logs": logs,
                 }
         video_bytes = render_sandbox_variant_mp4(image_bytes, code, duration, aspect)
         return {
@@ -1659,6 +1859,12 @@ def run_mode_c_pipeline(
 
     results.sort(key=lambda x: x["code"])
     live_ok = sum(1 for r in results if r["source"] == "live")
+    gateway_logs = []
+    for item in results:
+        for event in item.get("logs") or []:
+            tagged = dict(event)
+            tagged["variant"] = item.get("code")
+            gateway_logs.append(tagged)
     return {
         "results": results,
         "sandbox": (not use_live) or live_ok == 0,
@@ -1670,6 +1876,7 @@ def run_mode_c_pipeline(
         "model": model_profile.get("label") or model_label,
         "model_id": model_profile.get("id"),
         "model_version": model_profile.get("version"),
+        "gateway_logs": gateway_logs,
     }
 
 
@@ -1701,7 +1908,7 @@ def render_mode_c_ui():
         api_endpoint = st.text_input(
             "API 接口网关 (Endpoint Base URL)",
             value="",
-            placeholder="例如：https://lxapi.vip/v1 或 https://api.klingai.com/v1",
+            placeholder="例如：https://www.aicost.me/v1",
             key="mode_c_endpoint",
         )
         api_key = st.text_input(
@@ -1711,12 +1918,56 @@ def render_mode_c_ui():
             placeholder="在此填入贵司视频生成 API Key (sk-...)",
             key="mode_c_api_key",
         )
+        fetch_clicked = st.button(
+            "🔄 连接网关并自动拉取授权模型列表",
+            use_container_width=True,
+            key="mode_c_fetch_models",
+        )
+        gateway_ready = bool(api_endpoint.strip() and api_key.strip())
+        fingerprint = f"{normalize_aicost_base(api_endpoint)}::{api_key.strip()}"
+        should_auto_fetch = (
+            gateway_ready
+            and st.session_state.get("mode_c_models_fp") != fingerprint
+            and st.session_state.get("mode_c_models_failed_fp") != fingerprint
+        )
+        if fetch_clicked or should_auto_fetch:
+            if not gateway_ready:
+                st.warning("请先填写 API 网关与 API Key，再拉取授权模型列表。当前已降级为内置主流模型兜底列表。")
+                st.session_state.mode_c_remote_models = []
+            else:
+                fetched = fetch_aicost_model_ids(api_endpoint, api_key)
+                append_mode_c_gateway_log(fetched.get("log") or {})
+                if fetched.get("ok") and fetched.get("models"):
+                    st.session_state.mode_c_remote_models = fetched["models"]
+                    st.session_state.mode_c_models_fp = fingerprint
+                    st.session_state.mode_c_models_failed_fp = ""
+                    st.session_state.mode_c_models_ok_msg = (
+                        f"✅ 已成功连接 AICost 网关，动态拉取到 {len(fetched['models'])} 款可用视频模型"
+                    )
+                else:
+                    st.session_state.mode_c_remote_models = []
+                    st.session_state.mode_c_models_failed_fp = fingerprint
+                    st.session_state.mode_c_models_ok_msg = ""
+                    st.warning(
+                        "网关模型列表拉取失败，已降级保留内置主流模型列表作为兜底。"
+                        + (f" 原因：{fetched.get('error')}" if fetched.get("error") else "")
+                    )
+        if st.session_state.get("mode_c_models_ok_msg") and st.session_state.get("mode_c_remote_models"):
+            st.success(st.session_state.mode_c_models_ok_msg)
+
+        remote_models = st.session_state.get("mode_c_remote_models") or []
+        model_options = remote_models if remote_models else list(VIDEO_API_MODELS.keys())
+        if st.session_state.get("mode_c_model_versions") not in model_options:
+            st.session_state.mode_c_model_versions = model_options[0]
         api_model = st.selectbox(
             "调度视频模型选择",
-            list(VIDEO_API_MODELS.keys()),
-            index=0,
+            model_options,
             key="mode_c_model_versions",
         )
+        if remote_models:
+            st.caption("当前下拉列表来自网关实时授权模型 ID，提交时将原样传入 `model` 字段。")
+        else:
+            st.caption("尚未拉取到网关模型，当前使用内置主流模型列表作为兜底。")
 
     left, right = st.columns([1, 1.15])
     with left:
@@ -1810,18 +2061,27 @@ def render_mode_c_ui():
             def _cb(ratio):
                 bar.progress(min(99, int(40 + ratio * 55) if not live_ready else int(ratio * 95)))
 
-            pack = run_mode_c_pipeline(
-                image_bytes=uploaded.getvalue(),
-                filename=uploaded.name,
-                product_name=product_name.strip(),
-                duration=duration,
-                aspect=aspect,
-                n_variants=n_variants,
-                endpoint=api_endpoint,
-                api_key=api_key,
-                model_label=api_model,
-                progress_cb=_cb,
+            spinner_text = (
+                "算力调度中，AICost 正在排队渲染成片... 每 5 秒轮询状态"
+                if live_ready
+                else "沙盒演示渲染中..."
             )
+            with st.spinner(spinner_text):
+                pack = run_mode_c_pipeline(
+                    image_bytes=uploaded.getvalue(),
+                    filename=uploaded.name,
+                    product_name=product_name.strip(),
+                    duration=duration,
+                    aspect=aspect,
+                    n_variants=n_variants,
+                    endpoint=api_endpoint,
+                    api_key=api_key,
+                    model_label=api_model,
+                    progress_cb=_cb,
+                )
+            if pack.get("gateway_logs"):
+                for event in pack["gateway_logs"]:
+                    append_mode_c_gateway_log(event)
             bar.progress(100)
             status.markdown("成片封装完成 · 变体已就绪，可并排审片与下载。")
             st.session_state.mode_c_pack = pack
@@ -1848,7 +2108,10 @@ def render_mode_c_ui():
                     st.image(item["video_bytes"], use_container_width=True)
                     ext = "gif"
                 else:
-                    st.video(item["video_bytes"])
+                    if item.get("video_url"):
+                        st.video(item["video_url"])
+                    else:
+                        st.video(item["video_bytes"])
                     ext = "mp4"
                 st.markdown(
                     f'<div class="variant-film-note">【{film_seconds}秒完整商业成片】已完成全流程光学对齐与无缝拼接</div>',
@@ -1862,6 +2125,14 @@ def render_mode_c_ui():
                     use_container_width=True,
                     key=f"mode_c_dl_{item['code']}",
                 )
+
+    with st.expander("🔍 AICost 网关实时调用日志与原始响应", expanded=False):
+        logs = st.session_state.get("mode_c_gateway_logs") or []
+        if not logs:
+            st.caption("尚未产生网关调用。填写 Endpoint / API Key 并拉取模型，或启动实盘渲染后，这里会显示请求头、提交 JSON 与原始响应。")
+        else:
+            st.caption("Authorization 已脱敏；图片 Base64 已截断。用于现场与技术人员对齐 Debug。")
+            st.json(logs)
 
 
 def render_quick_add_form(prefix: str):
