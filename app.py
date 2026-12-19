@@ -1386,6 +1386,55 @@ def fetch_aicost_model_ids(endpoint: str, api_key: str) -> dict:
         "both_unauthorized": both_unauthorized,
     }
 
+MODE_C_MODELS_URL = "https://www.aicost.me/v1/models"
+
+
+def fetch_aicost_gateway_models(api_key: str) -> dict:
+    """按客户技术要求，用填入的 API Key 拉取网关实际可用模型。"""
+    headers = {
+        "Authorization": f"Bearer {(api_key or '').strip()}",
+    }
+    try:
+        resp = requests.get(MODE_C_MODELS_URL, headers=headers, timeout=20)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status_code": None,
+            "text": f"{type(exc).__name__}: {exc}",
+            "models": [],
+        }
+    response_text = resp.text or ""
+    if resp.status_code == 200:
+        try:
+            models = [m["id"] for m in resp.json().get("data", [])]
+        except Exception:
+            return {
+                "ok": False,
+                "status_code": 200,
+                "text": response_text,
+                "models": [],
+            }
+        cleaned = []
+        seen = set()
+        for model_id in models:
+            mid = str(model_id).strip()
+            if mid and mid not in seen:
+                cleaned.append(mid)
+                seen.add(mid)
+        return {
+            "ok": bool(cleaned),
+            "status_code": 200,
+            "text": response_text,
+            "models": cleaned,
+        }
+    return {
+        "ok": False,
+        "status_code": resp.status_code,
+        "text": response_text,
+        "models": [],
+    }
+
+
 MODE_C_DURATION_PRESETS = [
     "🎬 15 秒短视频精品广告 (4 组分镜时序拼接 · TikTok/Reels 高投产)",
     "🎬 30 秒深度种草解说 (8 组分镜时序拼接 · 痛点挖掘+背书)",
@@ -2096,11 +2145,56 @@ def render_mode_c_ui():
             placeholder="在此填入贵司视频生成 API Key (sk-...)",
             key="mode_c_api_key",
         )
-        st.caption("已默认对接 `https://www.aicost.me/v1`，成片将直接提交视频生成任务，无需拉取 /models 列表。")
+        st.caption("已默认对接 `https://www.aicost.me/v1`。可按填入的 API Key 拉取网关实际可用模型，再提交视频任务。")
+        fetch_clicked = st.button(
+            "🔄 自动拉取并对齐网关可用模型列表",
+            use_container_width=True,
+            key="mode_c_fetch_models",
+        )
+        if fetch_clicked:
+            if not (api_key or "").strip():
+                st.session_state.mode_c_models_fetch_status = None
+                st.session_state.mode_c_models_fetch_text = "请先填入 API Key，再拉取网关可用模型列表。"
+                st.session_state.mode_c_models_fetch_ok = ""
+            else:
+                fetched = fetch_aicost_gateway_models(api_key)
+                st.session_state.mode_c_models_fetch_status = fetched.get("status_code")
+                st.session_state.mode_c_models_fetch_text = fetched.get("text") or ""
+                if fetched.get("ok") and fetched.get("models"):
+                    models = fetched["models"]
+                    st.session_state.mode_c_remote_models = models
+                    preferred = "seedance-2.5" if "seedance-2.5" in models else models[0]
+                    current_dispatch = _clean_gateway_input(st.session_state.get("mode_c_dispatch_model_id", ""))
+                    chosen = current_dispatch if current_dispatch in models else preferred
+                    st.session_state.mode_c_model_versions = chosen
+                    st.session_state.mode_c_dispatch_model_id = chosen
+                    st.session_state.mode_c_models_fetch_text = ""
+                    st.session_state.mode_c_models_fetch_ok = (
+                        f"已对齐网关可用模型，共 {len(models)} 款。下拉框已替换为网关返回的模型 ID。"
+                    )
+                else:
+                    st.session_state.mode_c_models_fetch_ok = ""
+                    if not st.session_state.mode_c_models_fetch_text:
+                        st.session_state.mode_c_models_fetch_text = "网关未返回可用模型列表。"
 
-        model_options = list(VIDEO_API_MODELS.keys())
+        if st.session_state.get("mode_c_models_fetch_ok"):
+            st.success(st.session_state.mode_c_models_fetch_ok)
+        fetch_status = st.session_state.get("mode_c_models_fetch_status")
+        fetch_text = st.session_state.get("mode_c_models_fetch_text") or ""
+        if fetch_text and not st.session_state.get("mode_c_models_fetch_ok"):
+            if fetch_status in {401, 403, 500}:
+                st.error(f"网关模型列表拉取失败，HTTP {fetch_status}。以下为网关原生 Response Text：")
+                st.code(fetch_text, language="text")
+            else:
+                st.error("网关模型列表拉取失败。以下为返回内容：")
+                st.code(fetch_text, language="text")
+
+        remote_models = st.session_state.get("mode_c_remote_models") or []
+        model_options = remote_models if remote_models else list(VIDEO_API_MODELS.keys())
         if st.session_state.get("mode_c_model_versions") not in model_options:
-            st.session_state.mode_c_model_versions = SEEDANCE_MODE_C_LABEL
+            st.session_state.mode_c_model_versions = (
+                "seedance-2.5" if "seedance-2.5" in model_options else model_options[0]
+            )
         api_model = st.selectbox(
             "调度视频模型选择",
             model_options,
