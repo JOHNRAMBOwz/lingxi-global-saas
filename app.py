@@ -2037,6 +2037,11 @@ def _on_mode_c_demo_asset_change():
         st.session_state.mode_c_product_name = loaded["product_name"]
 
 
+def _sync_mode_c_model_id_from_select():
+    profile = resolve_mode_c_model(st.session_state.get("mode_c_model_versions") or SEEDANCE_MODE_C_LABEL)
+    st.session_state.mode_c_dispatch_model_id = profile.get("id") or "seedance-2.5"
+
+
 def _sync_mode_c_duration_from_preset():
     preset = st.session_state.get("mode_c_duration_preset", MODE_C_DURATION_PRESETS[0])
     st.session_state.mode_c_duration_slider = MODE_C_PRESET_SECONDS.get(preset, 15)
@@ -2073,6 +2078,10 @@ def render_mode_c_ui():
         st.session_state.mode_c_models_fail_msg = ""
         st.session_state.mode_c_models_fail_tip = ""
         st.session_state.mode_c_fetch_debug = []
+    if "mode_c_dispatch_model_id" not in st.session_state or not _clean_gateway_input(
+        st.session_state.get("mode_c_dispatch_model_id", "")
+    ):
+        st.session_state.mode_c_dispatch_model_id = "seedance-2.5"
 
     with st.expander("🔐 企业视频大模型 API 配置面板", expanded=True):
         api_endpoint = st.text_input(
@@ -2096,17 +2105,17 @@ def render_mode_c_ui():
             "调度视频模型选择",
             model_options,
             key="mode_c_model_versions",
+            on_change=_sync_mode_c_model_id_from_select,
         )
-        st.caption("默认主力模型为 seedance-2.5。提交时将把真实模型 ID 直接写入视频生成请求。")
-        manual_model_id = st.text_input(
-            "或手动指定 AICost 网关模型 ID（例如：seedance-2.5 或 kling-v2）",
+        dispatch_model_id = st.text_input(
+            "当前调度的模型 ID",
             placeholder="seedance-2.5",
-            key="mode_c_manual_model_id",
+            key="mode_c_dispatch_model_id",
+            help="可直接改成 seedance、seedas、kling-v1、kling-v2 等网关模型 ID。提交任务时以该输入框为准。",
         )
-        manual_model_id = _clean_gateway_input(manual_model_id)
-        if manual_model_id:
-            api_model = manual_model_id
-            st.caption(f"已启用手动模型 ID，成片请求将直接提交 `model={manual_model_id}`。")
+        dispatch_model_id = _clean_gateway_input(dispatch_model_id) or "seedance-2.5"
+        api_model = dispatch_model_id
+        st.caption(f"提交视频任务时将直接使用模型 ID `{dispatch_model_id}`。")
 
     st.selectbox(
         "⚡ 一键载入企业级 4K 商业测试资产",
@@ -2223,7 +2232,7 @@ def render_mode_c_ui():
                 bar.progress(min(99, int(40 + ratio * 55) if not live_ready else int(ratio * 95)))
 
             spinner_text = (
-                "算力集群正在通过 AICost 渲染 seedance-2.5 成片... 每 3 秒自动轮询"
+                f"算力集群正在通过 AICost 渲染 {api_model} 成片... 每 3 秒自动轮询"
                 if live_ready
                 else "沙盒演示渲染中..."
             )
