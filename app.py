@@ -2,8 +2,17 @@ import streamlit as st
 import pandas as pd
 import io
 import re
+import os
+import time
+import json
+import base64
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote
 from openpyxl.styles import Font, Alignment, PatternFill
+
+import requests
+from PIL import Image, ImageEnhance
 
 # 页面基础配置
 st.set_page_config(
@@ -49,6 +58,19 @@ st.markdown(
         line-height: 1.65;
     }
     .weekly-drop strong { color: #FBBF24; }
+    .product-preview-card {
+        background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 12px;
+        margin-top: 8px;
+    }
+    .variant-label {
+        color: #38BDF8;
+        font-size: 13px;
+        font-weight: 700;
+        margin: 6px 0 8px 0;
+    }
 </style>
 """,
     unsafe_allow_html=True,
@@ -177,6 +199,23 @@ ACTIVE_WEEK = "W50"
 ARCHIVE_SPAN_LABEL = "2026-W41 至 W50"
 
 
+def tiktok_video_search_url(en_name: str) -> str:
+    """美区 TikTok 视频检索页：打开即可看到相关爆款成片，避免空账号主页。"""
+    q = quote((en_name or "").strip())
+    return f"https://www.tiktok.com/search/video?q={q}"
+
+
+def youtube_shorts_search_url(en_name: str) -> str:
+    q = quote(f"{(en_name or '').strip()} shorts review")
+    return f"https://www.youtube.com/results?search_query={q}"
+
+
+def bing_video_search_url(en_name: str) -> str:
+    """国内网络环境下可打开的视频检索兜底。"""
+    q = quote((en_name or "").strip())
+    return f"https://www.bing.com/videos/search?q={q}"
+
+
 def _p(
     cat,
     en,
@@ -199,7 +238,10 @@ def _p(
         "建议时长": duration,
         "建议报价": price,
         "对标播放": plays,
-        "对标链接": link,
+        # 统一落到视频检索页；旧版 @账号主页大量失效，打开后找不到成片
+        "对标链接": tiktok_video_search_url(en),
+        "YouTube对标": youtube_shorts_search_url(en),
+        "国内视频检索": bing_video_search_url(en),
         "标签": tag,
         "周次档": week_bucket,
         "批次标识": WEEK_BATCH_TAGS.get(week_bucket, "2026-W50-Enterprise"),
@@ -620,21 +662,74 @@ DEFAULT_PRODUCTS = {
     ),
 }
 
+# 短关键词才能稳定命中真实成片；完整内部英文型号名容易搜空或跑偏
+BENCHMARK_QUERIES = {
+    "便携智能恒温睫毛夹 [W50最新入库]": "heated eyelash curler",
+    "车载无水冷雾香氛扩香器 [W50最新入库]": "car aroma diffuser",
+    "折叠三合一磁吸旅行无线充": "3 in 1 magnetic wireless charger",
+    "极光猫眼渐变闪粉穿戴甲套装": "cat eye press on nails",
+    "棋盘格多功能触屏斜跨小手机包": "touchscreen crossbody phone purse",
+    "全铝合金半导体挂脖无叶制冷风扇": "neck air conditioner fan",
+    "磁吸车载手机支架 Pro": "magnetic car phone mount",
+    "便携手持蒸汽挂烫机 Mini": "portable garment steamer",
+    "智能可视黑头吸出仪": "blackhead vacuum extractor",
+    "桌面迷你暖风机取暖器": "desktop space heater",
+    "不锈钢冰球威士忌速冷套装": "whiskey ice spheres",
+    "无线洁面仪声波刷头套装": "sonic facial cleansing brush",
+    "深层便携筋膜枪 [W49黑五]": "massage gun",
+    "宠物自动恒温循环饮水机 [W49黑五]": "pet water fountain",
+    "双向磁吸户外露营氛围灯 [W49黑五]": "camping lantern magnetic",
+    "多功能厨房空气炸锅烤箱一体机 [W49黑五]": "air fryer oven",
+    "无水火焰香薰氛围加湿器 [W48暖冬]": "flame aroma diffuser",
+    "石墨烯智能发热围巾 [W48暖冬]": "heated scarf",
+    "降噪睡眠耳塞 Pro [W48暖冬]": "sleep earplugs",
+    "智能恒温电热毯盖毯 [W48暖冬]": "heated blanket",
+    "xTool桌面便携高精度激光雕刻机 [W45-W47]": "xtool laser engraver",
+    "车载大功率应急启动电源 [W45-W47]": "car jump starter",
+    "IPX7便携重低音户外挂扣蓝牙音箱 [W45-W47]": "waterproof outdoor bluetooth speaker",
+    "战术级头戴强光手电筒 [W45-W47]": "headlamp flashlight",
+    "太阳能折叠充电板套装 [W45-W47]": "foldable solar panel charger",
+    "工业级桌面3D打印机入门套装 [W45-W47]": "desktop 3d printer",
+    "法式粉嫩浮雕手工穿戴甲 [W41-W44]": "press on nails",
+    "巴洛克天然淡水珍珠锁骨链 [W41-W44]": "baroque pearl necklace",
+    "莫比乌斯环微镶锆石情侣对戒 [W41-W44]": "couple rings",
+    "秋冬羊绒混纺贝雷帽 [W41-W44]": "cashmere beret",
+    "钛钢极简开口手镯套装 [W41-W44]": "titanium cuff bracelet",
+    "复古方形防蓝光眼镜 [W41-W44]": "blue light glasses",
+}
+
+
+def benchmark_query_for(name: str, data: dict) -> str:
+    return BENCHMARK_QUERIES.get(name) or (data.get("英文名") or name)
+
 
 # ---------- 工具函数 ----------
 def init_product_store():
+
     """同步 v3.3 周次归档资产；保留用户快速录入的新品。"""
-    catalog_ver = "v3.3-weekly-archive"
+    catalog_ver = "v3.3.2-benchmark-short-query"
     user_added = {}
     if "products" in st.session_state and st.session_state.get("catalog_ver") == catalog_ver:
-        # 增量补齐缺字段
+        # 增量补齐缺字段，并强制刷新对标视频检索链
         for name, base in DEFAULT_PRODUCTS.items():
             if name not in st.session_state.products:
                 st.session_state.products[name] = dict(base)
             else:
-                for field in ("selling_points", "标签", "周次档", "批次标识"):
+                for field in (
+                    "selling_points",
+                    "标签",
+                    "周次档",
+                    "批次标识",
+                ):
                     if field in base:
                         st.session_state.products[name][field] = base[field]
+        for name, data in st.session_state.products.items():
+            q = benchmark_query_for(name, data)
+            if q:
+                data["对标检索词"] = q
+                data["对标链接"] = tiktok_video_search_url(q)
+                data["YouTube对标"] = youtube_shorts_search_url(q)
+                data["国内视频检索"] = bing_video_search_url(q)
         return
 
     if "products" in st.session_state:
@@ -646,6 +741,13 @@ def init_product_store():
 
     st.session_state.products = {k: dict(v) for k, v in DEFAULT_PRODUCTS.items()}
     st.session_state.products.update(user_added)
+    for name, data in st.session_state.products.items():
+        q = benchmark_query_for(name, data)
+        if q:
+            data["对标检索词"] = q
+            data["对标链接"] = tiktok_video_search_url(q)
+            data["YouTube对标"] = youtube_shorts_search_url(q)
+            data["国内视频检索"] = bing_video_search_url(q)
     st.session_state.catalog_ver = catalog_ver
 
 
@@ -675,8 +777,9 @@ def build_benchmark_matrix(en_name: str) -> dict:
     q = quote(en_name.strip())
     tag = re.sub(r"[^A-Za-z0-9]", "", en_name)
     return {
-        "TikTok 爆款流": f"https://www.tiktok.com/search?q={q}",
-        "YouTube Shorts 流": f"https://www.youtube.com/results?search_query={q}+shorts",
+        "TikTok 爆款视频流": tiktok_video_search_url(en_name),
+        "YouTube Shorts 流": youtube_shorts_search_url(en_name),
+        "国内可打开视频检索": bing_video_search_url(en_name),
         "Instagram Reels 流": f"https://www.instagram.com/explore/tags/{tag}/",
     }
 
@@ -910,7 +1013,523 @@ def build_watermarked_excel(
     return output.getvalue()
 
 
+# ---------- 模式 C：黑盒成片流水线（前端不展示 Prompt） ----------
+VIDEO_API_MODELS = {
+    "Kling 1.5 Pro (图生视频)": "kling-v1-5-i2v",
+    "Runway Gen-3 Alpha (Image-to-Video)": "runway-gen3-alpha-i2v",
+    "Minimax / Hailuo Video-01": "hailuo-video-01",
+    "Luma Dream Machine": "luma-dream-machine",
+}
+
+MODE_C_VARIANTS = [
+    ("A", "成片变体 #A (微距推轨镜头)"),
+    ("B", "成片变体 #B (环绕光影运镜)"),
+    ("C", "成片变体 #C (生活流真实交互)"),
+]
+
+
+def _product_en_token(product_name: str) -> str:
+    raw = (product_name or "").strip()
+    if "/" in raw:
+        tail = raw.split("/")[-1].strip()
+        if tail and not contains_cjk(tail):
+            return tail
+    latin = re.sub(r"[\u4e00-\u9fff，。、；：！？【】（）]+", " ", raw)
+    latin = re.sub(r"\s+", " ", latin).strip(" /-")
+    return latin or "featured consumer product"
+
+
+def _blackbox_variant_directives(product_name: str, duration: int, aspect: str, n_variants: int) -> list:
+    """后台静默组装图生视频指令；返回值仅供 API 调度，禁止回传前端展示。"""
+    en_name = _product_en_token(product_name)
+    optical = (
+        "Shot on Arri Alexa LF, 35mm anamorphic lens, T1.8 shallow depth of field, "
+        "Kodak Vision3 250D color science, subtle organic film grain, volumetric lighting"
+    )
+    aspect_txt = "9:16 vertical TikTok/Reels framing" if "9:16" in aspect else "16:9 horizontal YouTube/DTC framing"
+    packs = [
+        (
+            "A",
+            f"Image-to-video of {en_name}. Variant A: extreme macro push-in tracking shot, "
+            f"controlled dolly-in on surface microstructure and specular edges. {optical}. "
+            f"{aspect_txt}. Target runtime {duration}s.",
+        ),
+        (
+            "B",
+            f"Image-to-video of {en_name}. Variant B: orbital camera move with traveling rim light, "
+            f"smooth wrap-around product silhouette and volumetric shafts. {optical}. "
+            f"{aspect_txt}. Target runtime {duration}s.",
+        ),
+        (
+            "C",
+            f"Image-to-video of {en_name}. Variant C: native lifestyle interaction, hand-in-frame "
+            f"practical use beat, lived-in environment, honest material response. {optical}. "
+            f"{aspect_txt}. Target runtime {duration}s.",
+        ),
+    ]
+    return packs[: max(2, min(3, int(n_variants)))]
+
+
+def _image_to_data_url(image_bytes: bytes, mime: str = "image/png") -> str:
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _guess_mime(filename: str) -> str:
+    lower = (filename or "").lower()
+    if lower.endswith(".jpg") or lower.endswith(".jpeg"):
+        return "image/jpeg"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    return "image/png"
+
+
+def _extract_nested_value(payload, keys):
+    stack = [payload]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if str(k).lower() in keys and v:
+                    return v
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+def _download_video_bytes(url: str, timeout: int = 45) -> bytes:
+    resp = requests.get(url, timeout=timeout)
+    resp.raise_for_status()
+    return resp.content
+
+
+def _submit_i2v_job(endpoint: str, api_key: str, model_id: str, image_bytes: bytes, mime: str, directive: str, duration: int, aspect: str) -> dict:
+    base = endpoint.rstrip("/")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "model": model_id,
+        "prompt": directive,
+        "image": _image_to_data_url(image_bytes, mime),
+        "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+        "duration": duration,
+        "aspect_ratio": "9:16" if "9:16" in aspect else "16:9",
+    }
+    paths = [
+        "/videos/generations",
+        "/video/generations",
+        "/videos/image-to-video",
+        "/generations",
+        "/videos",
+    ]
+    last_err = "no endpoint accepted the job"
+    for path in paths:
+        url = f"{base}{path}"
+        try:
+            resp = requests.post(url, headers=headers, json=body, timeout=25)
+            if resp.status_code >= 400:
+                last_err = f"{path} -> HTTP {resp.status_code}"
+                continue
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "video/" in ctype or "octet-stream" in ctype:
+                return {"status": "done", "video_bytes": resp.content}
+            try:
+                data = resp.json()
+            except Exception:
+                last_err = f"{path} -> non-json response"
+                continue
+            video_url = _extract_nested_value(
+                data, {"video_url", "url", "output_url", "download_url", "result_url"}
+            )
+            video_b64 = _extract_nested_value(data, {"video_base64", "b64_json", "video"})
+            task_id = _extract_nested_value(data, {"task_id", "id", "job_id", "generation_id"})
+            status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").lower()
+            if isinstance(video_url, str) and video_url.startswith("http"):
+                return {"status": "done", "video_bytes": _download_video_bytes(video_url)}
+            if isinstance(video_b64, str) and len(video_b64) > 200 and not video_b64.startswith("http"):
+                raw = video_b64.split(",")[-1]
+                return {"status": "done", "video_bytes": base64.b64decode(raw)}
+            if task_id:
+                return {"status": "queued", "task_id": str(task_id), "poll_base": base, "headers": headers}
+            if status in {"succeeded", "success", "completed", "succeed", "finished"} and video_url:
+                return {"status": "done", "video_bytes": _download_video_bytes(str(video_url))}
+            last_err = f"{path} -> accepted without video payload"
+        except Exception as exc:
+            last_err = f"{path} -> {type(exc).__name__}"
+    raise RuntimeError(last_err)
+
+
+def _poll_i2v_job(job: dict, timeout_s: int = 90) -> bytes:
+    task_id = job["task_id"]
+    base = job["poll_base"]
+    headers = job["headers"]
+    paths = [
+        f"/videos/generations/{task_id}",
+        f"/video/generations/{task_id}",
+        f"/tasks/{task_id}",
+        f"/generations/{task_id}",
+        f"/videos/{task_id}",
+    ]
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        for path in paths:
+            try:
+                resp = requests.get(f"{base}{path}", headers=headers, timeout=20)
+                if resp.status_code >= 400:
+                    continue
+                data = resp.json()
+                status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").lower()
+                video_url = _extract_nested_value(
+                    data, {"video_url", "url", "output_url", "download_url", "result_url"}
+                )
+                if isinstance(video_url, str) and video_url.startswith("http") and (
+                    status in {"", "succeeded", "success", "completed", "succeed", "finished"}
+                    or video_url.lower().endswith(".mp4")
+                ):
+                    return _download_video_bytes(video_url)
+                if status in {"failed", "error", "canceled", "cancelled"}:
+                    raise RuntimeError("remote task failed")
+            except RuntimeError:
+                raise
+            except Exception:
+                continue
+        time.sleep(2.0)
+    raise RuntimeError("poll timeout")
+
+
+def _fit_cover(img: Image.Image, width: int, height: int) -> Image.Image:
+    src = img.convert("RGB")
+    scale = max(width / src.width, height / src.height)
+    nw, nh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
+    src = src.resize((nw, nh), Image.Resampling.LANCZOS)
+    left = max(0, (nw - width) // 2)
+    top = max(0, (nh - height) // 2)
+    return src.crop((left, top, left + width, top + height))
+
+
+def render_sandbox_variant_mp4(image_bytes: bytes, variant_code: str, duration: int, aspect: str) -> bytes:
+    """沙盒演示：基于上传产品图生成差异化运镜样片（不展示编译指令）。"""
+    import numpy as np
+
+    src = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    if "9:16" in aspect:
+        out_w, out_h = 544, 960  # divisible by 16 for H.264
+    else:
+        out_w, out_h = 960, 544
+    fps = 8
+    n_frames = max(fps * int(duration), fps * 3)
+    frames = []
+    for i in range(n_frames):
+        t = i / max(n_frames - 1, 1)
+        if variant_code == "A":
+            zoom = 1.00 + 0.28 * t
+            pan_x, pan_y = 0.50, 0.48 - 0.04 * t
+            bright = 1.00 + 0.06 * t
+        elif variant_code == "B":
+            zoom = 1.12 + 0.04 * abs(0.5 - t)
+            pan_x, pan_y = 0.38 + 0.24 * t, 0.50
+            bright = 0.96 + 0.10 * abs(0.5 - t) * 2
+        else:
+            zoom = 1.05 + 0.10 * t
+            pan_x, pan_y = 0.50 + 0.06 * t, 0.54 - 0.08 * t
+            bright = 1.02
+        canvas_w = int(out_w * zoom)
+        canvas_h = int(out_h * zoom)
+        covered = _fit_cover(src, canvas_w, canvas_h)
+        left = int((canvas_w - out_w) * pan_x)
+        top = int((canvas_h - out_h) * pan_y)
+        left = min(max(0, left), max(0, canvas_w - out_w))
+        top = min(max(0, top), max(0, canvas_h - out_h))
+        frame = covered.crop((left, top, left + out_w, top + out_h))
+        frame = ImageEnhance.Brightness(frame).enhance(bright)
+        frames.append(np.asarray(frame))
+
+    fd, path = tempfile.mkstemp(suffix=".mp4")
+    os.close(fd)
+    try:
+        try:
+            import imageio.v2 as imageio
+
+            imageio.mimsave(
+                path,
+                frames,
+                fps=fps,
+                codec="libx264",
+                quality=7,
+                macro_block_size=16,
+            )
+        except Exception:
+            # 极端环境下退回逐帧 GIF，再由调用方兜底；优先保证有可播放文件
+            gif_path = path.replace(".mp4", ".gif")
+            pil_frames = [Image.fromarray(f) for f in frames]
+            pil_frames[0].save(
+                gif_path,
+                save_all=True,
+                append_images=pil_frames[1:],
+                duration=int(1000 / fps),
+                loop=0,
+            )
+            with open(gif_path, "rb") as gf:
+                data = gf.read()
+            try:
+                os.remove(gif_path)
+            except OSError:
+                pass
+            return data
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def run_mode_c_pipeline(
+    image_bytes: bytes,
+    filename: str,
+    product_name: str,
+    duration: int,
+    aspect: str,
+    n_variants: int,
+    endpoint: str,
+    api_key: str,
+    model_label: str,
+    progress_cb=None,
+) -> dict:
+    directives = _blackbox_variant_directives(product_name, duration, aspect, n_variants)
+    mime = _guess_mime(filename)
+    use_live = bool(endpoint.strip() and api_key.strip())
+    results = []
+    live_ok = 0
+
+    def _one(item):
+        code, directive = item
+        label = dict(MODE_C_VARIANTS)[code]
+        if use_live:
+            try:
+                job = _submit_i2v_job(
+                    endpoint.strip(),
+                    api_key.strip(),
+                    VIDEO_API_MODELS.get(model_label, "kling-v1-5-i2v"),
+                    image_bytes,
+                    mime,
+                    directive,
+                    duration,
+                    aspect,
+                )
+                if job.get("status") == "queued":
+                    video_bytes = _poll_i2v_job(job)
+                else:
+                    video_bytes = job["video_bytes"]
+                return {
+                    "code": code,
+                    "label": label,
+                    "video_bytes": video_bytes,
+                    "mime": "video/mp4",
+                    "source": "live",
+                }
+            except Exception:
+                video_bytes = render_sandbox_variant_mp4(image_bytes, code, duration, aspect)
+                return {
+                    "code": code,
+                    "label": label,
+                    "video_bytes": video_bytes,
+                    "mime": "video/mp4" if video_bytes[:3] != b"GIF" else "image/gif",
+                    "source": "sandbox-fallback",
+                }
+        video_bytes = render_sandbox_variant_mp4(image_bytes, code, duration, aspect)
+        return {
+            "code": code,
+            "label": label,
+            "video_bytes": video_bytes,
+            "mime": "video/mp4" if video_bytes[:3] != b"GIF" else "image/gif",
+            "source": "sandbox",
+        }
+
+    total = len(directives)
+    with ThreadPoolExecutor(max_workers=total) as pool:
+        futures = {pool.submit(_one, item): item[0] for item in directives}
+        done = 0
+        for fut in as_completed(futures):
+            results.append(fut.result())
+            done += 1
+            if progress_cb:
+                progress_cb(done / total)
+
+    results.sort(key=lambda x: x["code"])
+    live_ok = sum(1 for r in results if r["source"] == "live")
+    return {
+        "results": results,
+        "sandbox": (not use_live) or live_ok == 0,
+        "live_ok": live_ok,
+        "product_name": product_name,
+        "duration": duration,
+        "aspect": aspect,
+        "model": model_label,
+    }
+
+
+def render_mode_c_ui():
+    st.markdown("#### ✨ 模式 C · 多模态黑盒全自动成片流水线")
+    st.caption(
+        "Blackbox Auto-Video Agent · 输入产品图 / 品名 / 时长 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
+    )
+
+    with st.expander("🔐 企业视频大模型 API 配置面板", expanded=True):
+        api_endpoint = st.text_input(
+            "API 接口网关 (Endpoint Base URL)",
+            value="",
+            placeholder="例如：https://lxapi.vip/v1 或 https://api.klingai.com/v1",
+            key="mode_c_endpoint",
+        )
+        api_key = st.text_input(
+            "企业鉴权密钥 (API Key / Bearer Token)",
+            value="",
+            type="password",
+            placeholder="在此填入贵司视频生成 API Key (sk-...)",
+            key="mode_c_api_key",
+        )
+        api_model = st.selectbox(
+            "调度视频模型选择",
+            list(VIDEO_API_MODELS.keys()),
+            key="mode_c_model",
+        )
+
+    left, right = st.columns([1, 1.15])
+    with left:
+        uploaded = st.file_uploader(
+            "核心产品图片上传",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="mode_c_uploader",
+        )
+        if uploaded is not None:
+            st.markdown('<div class="product-preview-card">', unsafe_allow_html=True)
+            st.image(uploaded.getvalue(), caption="产品实拍 / 渲染图预览", use_container_width=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+        else:
+            st.info("请上传 PNG / JPG / WEBP 产品图，系统将在后台完成光学特征封装。")
+
+    with right:
+        product_name = st.text_input(
+            "产品名称与型号",
+            value="便携磁吸无线充 / Foldable 3-in-1 Charging Stand",
+            key="mode_c_product_name",
+        )
+        duration_label = st.radio(
+            "目标成片时长",
+            ["5 秒极速测款", "10 秒主流带货", "15 秒好莱坞精品"],
+            index=2,
+            horizontal=True,
+            key="mode_c_duration",
+        )
+        aspect = st.radio(
+            "画幅比例",
+            ["9:16 竖屏 (TikTok/Reels)", "16:9 横屏 (YouTube/独立站)"],
+            horizontal=True,
+            key="mode_c_aspect",
+        )
+        variant_label = st.radio(
+            "并发生成变体数量",
+            ["生成 2 条变体对比", "生成 3 条变体对比"],
+            index=1,
+            horizontal=True,
+            key="mode_c_variants",
+        )
+
+    duration = 5 if duration_label.startswith("5") else 10 if duration_label.startswith("10") else 15
+    n_variants = 2 if variant_label.startswith("生成 2") else 3
+
+    launch = st.button(
+        "🚀 启动多模态解析并全自动并发渲染成片",
+        type="primary",
+        use_container_width=True,
+        key="mode_c_launch",
+    )
+
+    if launch:
+        if uploaded is None:
+            st.error("请先上传产品图片后再启动成片流水线。")
+        elif not product_name.strip():
+            st.error("请填写产品名称与型号。")
+        else:
+            live_ready = bool(api_endpoint.strip() and api_key.strip())
+            if not live_ready:
+                st.info(
+                    "当前运行在【现场沙盒演示模式】（若需接入实盘算力，请在上方配置贵司 API Key）"
+                )
+
+            status = st.empty()
+            bar = st.progress(0)
+            status.markdown(
+                f"算力集群调度中... 正在并发编译 {n_variants} 组电影级运镜向量..."
+            )
+
+            if not live_ready:
+                for remain in range(4, 0, -1):
+                    bar.progress(int((5 - remain) / 4 * 40))
+                    status.markdown(
+                        f"工业级光学解析与镜头生成过程进行中... 倒计时 **{remain}s**"
+                    )
+                    time.sleep(1.0)
+
+            def _cb(ratio):
+                bar.progress(min(99, int(40 + ratio * 55) if not live_ready else int(ratio * 95)))
+
+            pack = run_mode_c_pipeline(
+                image_bytes=uploaded.getvalue(),
+                filename=uploaded.name,
+                product_name=product_name.strip(),
+                duration=duration,
+                aspect=aspect,
+                n_variants=n_variants,
+                endpoint=api_endpoint,
+                api_key=api_key,
+                model_label=api_model,
+                progress_cb=_cb,
+            )
+            bar.progress(100)
+            status.markdown("成片封装完成 · 变体已就绪，可并排审片与下载。")
+            st.session_state.mode_c_pack = pack
+
+    if "mode_c_pack" in st.session_state:
+        pack = st.session_state.mode_c_pack
+        st.markdown("##### 🎞 并发成片审片台")
+        if pack.get("sandbox"):
+            st.caption("当前展示为沙盒演示样片或实盘失败后的安全回退结果 · 前端不展示后台编译指令")
+        else:
+            st.caption(
+                f"实盘调度完成 · 模型 {pack.get('model')} · {pack.get('duration')}s · {pack.get('aspect')}"
+            )
+
+        cols = st.columns(max(2, len(pack["results"])))
+        for col, item in zip(cols, pack["results"]):
+            with col:
+                st.markdown(
+                    f'<div class="variant-label">{item["label"]}</div>',
+                    unsafe_allow_html=True,
+                )
+                if item.get("mime") == "image/gif":
+                    st.image(item["video_bytes"], use_container_width=True)
+                    ext = "gif"
+                else:
+                    st.video(item["video_bytes"])
+                    ext = "mp4"
+                st.download_button(
+                    label=f"⬇ 下载变体 #{item['code']} ({ext.upper()})",
+                    data=item["video_bytes"],
+                    file_name=f"lingxi_modeC_variant_{item['code']}_{pack.get('duration', 15)}s.{ext}",
+                    mime=item.get("mime") or "video/mp4",
+                    use_container_width=True,
+                    key=f"mode_c_dl_{item['code']}",
+                )
+
+
 def render_quick_add_form(prefix: str):
+
     n_cn = st.text_input("中文品名", key=f"{prefix}_cn")
     n_en = st.text_input("英文品名", key=f"{prefix}_en")
     n_cat = st.selectbox(
@@ -962,7 +1581,9 @@ def render_quick_add_form(prefix: str):
                 "建议时长": int(n_dur),
                 "建议报价": pricing_label(int(n_dur), n_aspect),
                 "对标播放": "新品录入",
-                "对标链接": primary,
+                "对标链接": tiktok_video_search_url(n_en.strip()),
+                "YouTube对标": youtube_shorts_search_url(n_en.strip()),
+                "国内视频检索": bing_video_search_url(n_en.strip()),
                 "对标矩阵": extra,
                 "标签": "",
                 "周次档": ACTIVE_WEEK,
@@ -1125,7 +1746,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-header">企业定型版 · Weekly Drop 历史空投归档 · 全自由交互工坊 · Custom 4-Shot 工业编译 · Kling/Runway/Hailuo 对齐</div>',
+    '<div class="sub-header">企业定型版 · Weekly Drop 历史空投归档 · 全自由交互工坊 · Custom 4-Shot 工业编译 · Mode C 黑盒成片流水线</div>',
     unsafe_allow_html=True,
 )
 
@@ -1151,18 +1772,23 @@ with c4:
         unsafe_allow_html=True,
     )
 
-# ---------- 双模式切换 ----------
+# ---------- 三模式切换 ----------
 work_mode = st.radio(
     "工作模式",
     [
-        "模式 A：美区高投产爆品对标库（内置预设资产）",
-        "模式 B：✨ 客户新产品实时工业级编译（Custom Compiler）",
+        "模式 A：美区高投产爆品对标库",
+        "模式 B：客户新产品工业级分镜编译",
+        "✨ 模式 C：多模态全自动成片流水线（直连视频 API · 隐藏 Prompt · 一键成片）",
     ],
     horizontal=True,
 )
 
+# ==================== 模式 C：黑盒全自动成片 ====================
+if "模式 C" in work_mode:
+    render_mode_c_ui()
+
 # ==================== 模式 B：客户新产品 4 镜编译 ====================
-if work_mode.startswith("模式 B"):
+elif work_mode.startswith("模式 B"):
     st.markdown("#### ✨ 客户新产品实时工业级编译引擎")
     st.caption(
         "专有光学摄影参数编译引擎 · 支持全行业品类灵活定制 · 输出 4 镜头 / 15 秒纯英文工业脚本"
@@ -1318,7 +1944,8 @@ else:
     with tab1:
         st.markdown("#### 🎯 往期 Weekly Drop 历史空投资产归档中枢")
         st.caption(
-            "周次资产空投选择器 · 点击「对标链接」直达美区账号 · 任意往期爆品可一键载入分镜工作台"
+            "周次资产空投选择器 · 对标链接直达美区视频检索页（可看到相关爆款成片）· "
+            "若 TikTok 无法打开请用 YouTube / 国内视频检索列 · 任意往期爆品可一键载入分镜工作台"
         )
 
         week_choice = st.radio(
@@ -1357,7 +1984,12 @@ else:
                         "画幅": v["建议画幅"],
                         "建议出海报价": v["建议报价"],
                         "批次标识": v.get("批次标识", active_batch),
-                        "对标链接": v.get("对标链接") or "#",
+                        "对标链接": v.get("对标链接")
+                        or tiktok_video_search_url(benchmark_query_for(k, v)),
+                        "YouTube对标": v.get("YouTube对标")
+                        or youtube_shorts_search_url(benchmark_query_for(k, v)),
+                        "国内视频检索": v.get("国内视频检索")
+                        or bing_video_search_url(benchmark_query_for(k, v)),
                         "_key": k,
                     }
                 )
@@ -1369,10 +2001,20 @@ else:
             hide_index=True,
             column_config={
                 "对标链接": st.column_config.LinkColumn(
-                    "对标链接",
-                    display_text="🔗 打开美区对标",
+                    "TikTok 视频对标",
+                    display_text="▶ 打开 TikTok 成片检索",
                     width="medium",
-                )
+                ),
+                "YouTube对标": st.column_config.LinkColumn(
+                    "YouTube Shorts",
+                    display_text="▶ 打开 Shorts 检索",
+                    width="medium",
+                ),
+                "国内视频检索": st.column_config.LinkColumn(
+                    "国内视频检索",
+                    display_text="▶ 打开可访问检索",
+                    width="medium",
+                ),
             },
         )
 
@@ -1557,7 +2199,12 @@ else:
                     "报价 (元)": int(str(v["建议报价"]).split("元")[0].replace(",", "")),
                     "计价口径": "元/30S",
                     "批次标识": v.get("批次标识", export_batch),
-                    "对标链接": v.get("对标链接", ""),
+                    "对标链接": v.get("对标链接")
+                    or tiktok_video_search_url(benchmark_query_for(k, v)),
+                    "YouTube对标": v.get("YouTube对标")
+                    or youtube_shorts_search_url(benchmark_query_for(k, v)),
+                    "国内视频检索": v.get("国内视频检索")
+                    or bing_video_search_url(benchmark_query_for(k, v)),
                     "对齐模型": model_name,
                     "商业分镜拍摄指令": p_text,
                 }
@@ -1569,10 +2216,20 @@ else:
             hide_index=True,
             column_config={
                 "对标链接": st.column_config.LinkColumn(
-                    "对标链接",
-                    display_text="🔗 打开美区对标",
+                    "TikTok 视频对标",
+                    display_text="▶ 打开 TikTok 成片检索",
                     width="medium",
-                )
+                ),
+                "YouTube对标": st.column_config.LinkColumn(
+                    "YouTube Shorts",
+                    display_text="▶ 打开 Shorts 检索",
+                    width="medium",
+                ),
+                "国内视频检索": st.column_config.LinkColumn(
+                    "国内视频检索",
+                    display_text="▶ 打开可访问检索",
+                    width="medium",
+                ),
             },
         )
 
