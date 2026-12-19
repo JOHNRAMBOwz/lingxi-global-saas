@@ -1880,6 +1880,59 @@ def run_mode_c_pipeline(
     }
 
 
+MODE_C_DEMO_NONE = "不使用示范图 · 改为本地上传"
+MODE_C_DEMO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_assets")
+MODE_C_DEMO_PRESETS = [
+    {
+        "label": "【3C旗舰】折叠三合一磁吸无线充 (极简金属质感·苹果风光影)",
+        "filename": "mode_c_demo_charger.jpg",
+        "product_name": "折叠三合一磁吸旅行无线充 / Foldable 3-in-1 Magnetic Travel Charging Station",
+    },
+    {
+        "label": "【美妆轻奢】极光猫眼美甲与琥珀精华 (微距玻璃折射·丁达尔柔光)",
+        "filename": "mode_c_demo_beauty.jpg",
+        "product_name": "极光猫眼美甲与琥珀精华 / Aurora Cat-Eye Nails & Amber Serum",
+    },
+    {
+        "label": "【户外硬核】IPX7 挂扣防水蓝牙音箱 (真实水珠水雾微距·高反差)",
+        "filename": "mode_c_demo_speaker.jpg",
+        "product_name": "IPX7便携重低音户外挂扣蓝牙音箱 / Rugged IPX7 Waterproof Outdoor Bluetooth Speaker",
+    },
+    {
+        "label": "【时尚个护】便携智能恒温电热睫毛夹 (磨砂钛合金外壳·柔光背景)",
+        "filename": "mode_c_demo_curler.jpg",
+        "product_name": "便携智能恒温睫毛夹 / Portable Smart Thermostatic Eyelash Curler",
+    },
+]
+MODE_C_DEMO_BY_LABEL = {item["label"]: item for item in MODE_C_DEMO_PRESETS}
+
+
+def load_mode_c_demo_asset(label: str):
+    preset = MODE_C_DEMO_BY_LABEL.get(label)
+    if not preset:
+        return None
+    path = os.path.join(MODE_C_DEMO_DIR, preset["filename"])
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as fh:
+        image_bytes = fh.read()
+    if not image_bytes:
+        return None
+    return {
+        "bytes": image_bytes,
+        "filename": preset["filename"],
+        "product_name": preset["product_name"],
+        "label": preset["label"],
+        "path": path,
+    }
+
+
+def _on_mode_c_demo_asset_change():
+    loaded = load_mode_c_demo_asset(st.session_state.get("mode_c_demo_asset", MODE_C_DEMO_NONE))
+    if loaded:
+        st.session_state.mode_c_product_name = loaded["product_name"]
+
+
 def _sync_mode_c_duration_from_preset():
     preset = st.session_state.get("mode_c_duration_preset", MODE_C_DURATION_PRESETS[0])
     st.session_state.mode_c_duration_slider = MODE_C_PRESET_SECONDS.get(preset, 15)
@@ -1903,6 +1956,10 @@ def render_mode_c_ui():
         st.session_state.mode_c_duration_slider = 15
     if "mode_c_duration_preset" not in st.session_state:
         st.session_state.mode_c_duration_preset = MODE_C_DURATION_PRESETS[0]
+    if "mode_c_demo_asset" not in st.session_state:
+        st.session_state.mode_c_demo_asset = MODE_C_DEMO_NONE
+    if "mode_c_product_name" not in st.session_state:
+        st.session_state.mode_c_product_name = "便携磁吸无线充 / Foldable 3-in-1 Charging Stand"
 
     with st.expander("🔐 企业视频大模型 API 配置面板", expanded=True):
         api_endpoint = st.text_input(
@@ -1969,6 +2026,16 @@ def render_mode_c_ui():
         else:
             st.caption("尚未拉取到网关模型，当前使用内置主流模型列表作为兜底。")
 
+    st.selectbox(
+        "⚡ 一键载入企业级 4K 商业测试资产",
+        [MODE_C_DEMO_NONE] + [item["label"] for item in MODE_C_DEMO_PRESETS],
+        key="mode_c_demo_asset",
+        on_change=_on_mode_c_demo_asset_change,
+    )
+    st.caption("现场测试可直接载入内置高清示范图，无需本地上传或外网拉图；选择后会自动填入中英文品名，并可立即启动成片。若同时上传本地图片，将优先使用本地上传。")
+
+    demo_pack = load_mode_c_demo_asset(st.session_state.get("mode_c_demo_asset", MODE_C_DEMO_NONE))
+
     left, right = st.columns([1, 1.15])
     with left:
         uploaded = st.file_uploader(
@@ -1977,16 +2044,28 @@ def render_mode_c_ui():
             key="mode_c_uploader",
         )
         if uploaded is not None:
+            active_image_bytes = uploaded.getvalue()
+            active_filename = uploaded.name
+            preview_caption = "产品实拍 / 渲染图预览"
+        elif demo_pack:
+            active_image_bytes = demo_pack["bytes"]
+            active_filename = demo_pack["filename"]
+            preview_caption = "已载入企业级 4K 商业测试资产"
+        else:
+            active_image_bytes = None
+            active_filename = ""
+            preview_caption = ""
+
+        if active_image_bytes:
             st.markdown('<div class="product-preview-card">', unsafe_allow_html=True)
-            st.image(uploaded.getvalue(), caption="产品实拍 / 渲染图预览", use_container_width=True)
+            st.image(active_image_bytes, caption=preview_caption, use_container_width=True)
             st.markdown("</div>", unsafe_allow_html=True)
         else:
-            st.info("请上传 PNG / JPG / WEBP 产品图，系统将在后台完成光学特征封装。")
+            st.info("请上传 PNG / JPG / WEBP 产品图，或上方一键载入 4K 商业测试资产。系统将在后台完成光学特征封装。")
 
     with right:
         product_name = st.text_input(
             "产品名称与型号",
-            value="便携磁吸无线充 / Foldable 3-in-1 Charging Stand",
             key="mode_c_product_name",
         )
         st.radio(
@@ -2033,8 +2112,8 @@ def render_mode_c_ui():
     )
 
     if launch:
-        if uploaded is None:
-            st.error("请先上传产品图片后再启动成片流水线。")
+        if not active_image_bytes:
+            st.error("请先上传产品图片，或一键载入 4K 商业测试资产后再启动成片流水线。")
         elif not product_name.strip():
             st.error("请填写产品名称与型号。")
         else:
@@ -2068,8 +2147,8 @@ def render_mode_c_ui():
             )
             with st.spinner(spinner_text):
                 pack = run_mode_c_pipeline(
-                    image_bytes=uploaded.getvalue(),
-                    filename=uploaded.name,
+                    image_bytes=active_image_bytes,
+                    filename=active_filename,
                     product_name=product_name.strip(),
                     duration=duration,
                     aspect=aspect,
