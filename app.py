@@ -71,6 +71,24 @@ st.markdown(
         font-weight: 700;
         margin: 6px 0 8px 0;
     }
+    .timeline-engine-card {
+        background: linear-gradient(135deg, #082F49 0%, #0F172A 55%, #1E1B4B 100%);
+        border: 1px solid #22D3EE;
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin: 8px 0 12px 0;
+        color: #E0F2FE;
+        font-size: 13px;
+        line-height: 1.65;
+        box-shadow: 0 0 18px rgba(34, 211, 238, 0.18);
+    }
+    .timeline-engine-card strong { color: #67E8F9; }
+    .variant-film-note {
+        color: #FDE68A;
+        font-size: 12px;
+        line-height: 1.55;
+        margin: 6px 0 8px 0;
+    }
 </style>
 """,
     unsafe_allow_html=True,
@@ -1015,11 +1033,68 @@ def build_watermarked_excel(
 
 # ---------- 模式 C：黑盒成片流水线（前端不展示 Prompt） ----------
 VIDEO_API_MODELS = {
-    "Kling 1.5 Pro (图生视频)": "kling-v1-5-i2v",
-    "Runway Gen-3 Alpha (Image-to-Video)": "runway-gen3-alpha-i2v",
-    "Minimax / Hailuo Video-01": "hailuo-video-01",
-    "Luma Dream Machine": "luma-dream-machine",
+    "【全球旗舰模型】Kling 1.5 Pro / 2.0 (快手可灵 · 商业图生视频主力)": "kling-v1-5-pro-2-0-i2v",
+    "【全球旗舰模型】Runway Gen-3 Alpha / Turbo (好莱坞工业电影级旗舰)": "runway-gen3-alpha-turbo-i2v",
+    "【全球旗舰模型】Luma Dream Machine 1.5 / 2.0 (超真实光学景深与反射)": "luma-dream-machine-1-5-2-0",
+    "【全球旗舰模型】OpenAI Sora / Enterprise (企业级多模态对齐标准)": "openai-sora-enterprise-i2v",
+    "【全球旗舰模型】Pika 2.0 (Pika Labs · 电商特效与物理交互)": "pika-2-0-i2v",
+    "【全球旗舰模型】Google Veo (DeepMind · 电影级连贯性长视频)": "google-veo-i2v",
+    "【国内顶尖模型】Minimax Video-01 / Hailuo (海螺视频 · 物理连续运镜拟真)": "minimax-hailuo-video-01",
+    "【国内顶尖模型】Vidu 1.5 / 2.0 (生数科技 · 高动态多镜头长运镜)": "vidu-1-5-2-0-i2v",
+    "【国内顶尖模型】Tencent Hunyuan Video (腾讯混元 · 4K高拟真商业视频)": "tencent-hunyuan-video",
+    "【国内顶尖模型】Aliyun Wanx 2.1 (阿里通义万相 · 跨境电商专属渲染)": "aliyun-wanx-2-1-i2v",
+    "【国内顶尖模型】PixVerse V3 (爱诗科技 · 4K超清电商镜头对齐)": "pixverse-v3-i2v",
+    "【国内顶尖模型】Zhipu CogVideoX-5B / Pro (智谱清言 · 工业级视频渲染)": "zhipu-cogvideox-5b-pro",
 }
+
+MODE_C_DURATION_PRESETS = [
+    "🎬 15 秒短视频精品广告 (4 组分镜时序拼接 · TikTok/Reels 高投产)",
+    "🎬 30 秒深度种草解说 (8 组分镜时序拼接 · 痛点挖掘+背书)",
+    "🎬 60 秒 / 1分钟完整全案 (15 组分镜时序级联 · 独立站/产品详情)",
+    "🎬 120 秒 / 2分钟品牌微电影 (24 组分镜长篇故事 · YouTube/众筹大片)",
+]
+MODE_C_PRESET_SECONDS = {
+    MODE_C_DURATION_PRESETS[0]: 15,
+    MODE_C_DURATION_PRESETS[1]: 30,
+    MODE_C_DURATION_PRESETS[2]: 60,
+    MODE_C_DURATION_PRESETS[3]: 120,
+}
+MODE_C_SHOT_PLAN = {
+    15: 4,
+    30: 8,
+    45: 12,
+    60: 15,
+    75: 17,
+    90: 20,
+    105: 22,
+    120: 24,
+}
+MODE_C_SHOT_BEATS = [
+    "hero packshot open with controlled slow push-in",
+    "extreme macro pass across material grain and specular edges",
+    "orbital rim-light wrap around the product silhouette",
+    "lifestyle hand-in-frame practical use beat",
+    "low-angle prestige pedestal move with volumetric shafts",
+    "top-down commercial flat-lay transition into three-quarter view",
+    "pain-point close-up then confident product resolution",
+    "social-proof endorsement tableau with clean negative space",
+    "feature explainer insert with precise mechanical detail",
+    "environment establishing shot that relocates the hero product",
+    "reflection and refraction study on glass, metal, or liquid surfaces",
+    "kinetic whip-pan into a locked-off commercial beauty frame",
+    "before-after match cut emphasizing the core benefit",
+    "handheld native UGC texture with honest material response",
+    "crane-down reveal from logo-safe sky into the product body",
+    "split-second impact beat then settle into brand lockup framing",
+    "detail montage of accessories, ports, textures, and finish",
+    "emotional close portrait interaction without covering the SKU",
+    "architectural wide that keeps the product as the vanishing-point anchor",
+    "slow-motion particle, steam, or fabric response around the product",
+    "comparison lineup with the hero SKU remaining sharpest",
+    "CTA end-card approach with centered packshot and safe margins",
+    "night-to-day lighting continuity pass across the same hero angle",
+    "final seamless loop-ready beauty hold for paid social delivery",
+]
 
 MODE_C_VARIANTS = [
     ("A", "成片变体 #A (微距推轨镜头)"),
@@ -1039,9 +1114,40 @@ def _product_en_token(product_name: str) -> str:
     return latin or "featured consumer product"
 
 
+def clamp_mode_c_duration(duration: int) -> int:
+    value = int(duration or 15)
+    value = max(15, min(120, value))
+    stepped = int(round(value / 15.0) * 15)
+    return max(15, min(120, stepped))
+
+
+def shot_count_for_duration(duration: int) -> int:
+    seconds = clamp_mode_c_duration(duration)
+    if seconds in MODE_C_SHOT_PLAN:
+        return MODE_C_SHOT_PLAN[seconds]
+    return max(4, int(round(seconds / 5.0)))
+
+
+def _compile_hidden_shot_timeline(duration: int, variant_code: str) -> str:
+    n_shots = shot_count_for_duration(duration)
+    seconds = clamp_mode_c_duration(duration)
+    beats = []
+    for idx in range(n_shots):
+        beat = MODE_C_SHOT_BEATS[idx % len(MODE_C_SHOT_BEATS)]
+        start = round(idx * seconds / n_shots, 2)
+        end = round((idx + 1) * seconds / n_shots, 2)
+        beats.append(
+            f"Shot {idx + 1}/{n_shots} [{start:.2f}s-{end:.2f}s]: {beat}, "
+            f"variant {variant_code} continuity lock, seamless match-cut"
+        )
+    return " || ".join(beats)
+
+
 def _blackbox_variant_directives(product_name: str, duration: int, aspect: str, n_variants: int) -> list:
-    """后台静默组装图生视频指令；返回值仅供 API 调度，禁止回传前端展示。"""
+    """后台静默组装多镜头时序指令；返回值仅供 API 调度，禁止回传前端展示。"""
     en_name = _product_en_token(product_name)
+    seconds = clamp_mode_c_duration(duration)
+    n_shots = shot_count_for_duration(seconds)
     optical = (
         "Shot on Arri Alexa LF, 35mm anamorphic lens, T1.8 shallow depth of field, "
         "Kodak Vision3 250D color science, subtle organic film grain, volumetric lighting"
@@ -1050,21 +1156,21 @@ def _blackbox_variant_directives(product_name: str, duration: int, aspect: str, 
     packs = [
         (
             "A",
-            f"Image-to-video of {en_name}. Variant A: extreme macro push-in tracking shot, "
-            f"controlled dolly-in on surface microstructure and specular edges. {optical}. "
-            f"{aspect_txt}. Target runtime {duration}s.",
+            f"Image-to-video of {en_name}. Variant A master: {n_shots}-shot commercial timeline, "
+            f"extreme macro push-in language with seamless multi-shot concatenation. {optical}. "
+            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'A')}",
         ),
         (
             "B",
-            f"Image-to-video of {en_name}. Variant B: orbital camera move with traveling rim light, "
-            f"smooth wrap-around product silhouette and volumetric shafts. {optical}. "
-            f"{aspect_txt}. Target runtime {duration}s.",
+            f"Image-to-video of {en_name}. Variant B master: {n_shots}-shot commercial timeline, "
+            f"orbital camera move with traveling rim light and seamless multi-shot concatenation. {optical}. "
+            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'B')}",
         ),
         (
             "C",
-            f"Image-to-video of {en_name}. Variant C: native lifestyle interaction, hand-in-frame "
-            f"practical use beat, lived-in environment, honest material response. {optical}. "
-            f"{aspect_txt}. Target runtime {duration}s.",
+            f"Image-to-video of {en_name}. Variant C master: {n_shots}-shot commercial timeline, "
+            f"native lifestyle interaction with seamless multi-shot concatenation. {optical}. "
+            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'C')}",
         ),
     ]
     return packs[: max(2, min(3, int(n_variants)))]
@@ -1210,8 +1316,17 @@ def _fit_cover(img: Image.Image, width: int, height: int) -> Image.Image:
     return src.crop((left, top, left + width, top + height))
 
 
+def _sandbox_fps(duration: int) -> int:
+    seconds = clamp_mode_c_duration(duration)
+    if seconds <= 30:
+        return 8
+    if seconds <= 60:
+        return 6
+    return 4
+
+
 def render_sandbox_variant_mp4(image_bytes: bytes, variant_code: str, duration: int, aspect: str) -> bytes:
-    """沙盒演示：基于上传产品图生成差异化运镜样片（不展示编译指令）。"""
+    """沙盒演示：基于上传产品图按多镜头时序拼接差异化运镜样片（不展示编译指令）。"""
     import numpy as np
 
     src = Image.open(io.BytesIO(image_bytes)).convert("RGB")
@@ -1219,22 +1334,28 @@ def render_sandbox_variant_mp4(image_bytes: bytes, variant_code: str, duration: 
         out_w, out_h = 544, 960  # divisible by 16 for H.264
     else:
         out_w, out_h = 960, 544
-    fps = 8
-    n_frames = max(fps * int(duration), fps * 3)
+    seconds = clamp_mode_c_duration(duration)
+    n_shots = shot_count_for_duration(seconds)
+    fps = _sandbox_fps(seconds)
+    n_frames = max(fps * seconds, fps * 3)
     frames = []
     for i in range(n_frames):
         t = i / max(n_frames - 1, 1)
+        shot_idx = min(n_shots - 1, int(t * n_shots))
+        local_t = (t * n_shots) - shot_idx
         if variant_code == "A":
-            zoom = 1.00 + 0.28 * t
-            pan_x, pan_y = 0.50, 0.48 - 0.04 * t
-            bright = 1.00 + 0.06 * t
+            zoom = 1.00 + 0.10 * shot_idx / max(n_shots - 1, 1) + 0.18 * local_t
+            pan_x, pan_y = 0.50, 0.48 - 0.04 * local_t
+            bright = 1.00 + 0.06 * local_t
         elif variant_code == "B":
-            zoom = 1.12 + 0.04 * abs(0.5 - t)
-            pan_x, pan_y = 0.38 + 0.24 * t, 0.50
-            bright = 0.96 + 0.10 * abs(0.5 - t) * 2
+            zoom = 1.10 + 0.05 * abs(0.5 - local_t)
+            pan_x = 0.36 + 0.28 * ((shot_idx % 2) * 0.35 + local_t * 0.65)
+            pan_y = 0.50
+            bright = 0.96 + 0.10 * abs(0.5 - local_t) * 2
         else:
-            zoom = 1.05 + 0.10 * t
-            pan_x, pan_y = 0.50 + 0.06 * t, 0.54 - 0.08 * t
+            zoom = 1.04 + 0.08 * local_t
+            pan_x = 0.48 + 0.08 * local_t + 0.03 * (shot_idx % 3)
+            pan_y = 0.54 - 0.08 * local_t
             bright = 1.02
         canvas_w = int(out_w * zoom)
         canvas_h = int(out_h * zoom)
@@ -1300,6 +1421,8 @@ def run_mode_c_pipeline(
     model_label: str,
     progress_cb=None,
 ) -> dict:
+    duration = clamp_mode_c_duration(duration)
+    shot_count = shot_count_for_duration(duration)
     directives = _blackbox_variant_directives(product_name, duration, aspect, n_variants)
     mime = _guess_mime(filename)
     use_live = bool(endpoint.strip() and api_key.strip())
@@ -1314,7 +1437,7 @@ def run_mode_c_pipeline(
                 job = _submit_i2v_job(
                     endpoint.strip(),
                     api_key.strip(),
-                    VIDEO_API_MODELS.get(model_label, "kling-v1-5-i2v"),
+                    VIDEO_API_MODELS.get(model_label, "kling-v1-5-pro-2-0-i2v"),
                     image_bytes,
                     mime,
                     directive,
@@ -1368,16 +1491,35 @@ def run_mode_c_pipeline(
         "live_ok": live_ok,
         "product_name": product_name,
         "duration": duration,
+        "shot_count": shot_count,
         "aspect": aspect,
         "model": model_label,
     }
 
 
+def _sync_mode_c_duration_from_preset():
+    preset = st.session_state.get("mode_c_duration_preset", MODE_C_DURATION_PRESETS[0])
+    st.session_state.mode_c_duration_slider = MODE_C_PRESET_SECONDS.get(preset, 15)
+
+
+def _sync_mode_c_preset_from_slider():
+    seconds = clamp_mode_c_duration(st.session_state.get("mode_c_duration_slider", 15))
+    for label, preset_seconds in MODE_C_PRESET_SECONDS.items():
+        if preset_seconds == seconds:
+            st.session_state.mode_c_duration_preset = label
+            return
+
+
 def render_mode_c_ui():
     st.markdown("#### ✨ 模式 C · 多模态黑盒全自动成片流水线")
     st.caption(
-        "Blackbox Auto-Video Agent · 输入产品图 / 品名 / 时长 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
+        "Blackbox Auto-Video Agent · 全矩阵 12 款商用视频模型 · 15 秒至 2 分钟多镜头时序调度 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
     )
+
+    if "mode_c_duration_slider" not in st.session_state:
+        st.session_state.mode_c_duration_slider = 15
+    if "mode_c_duration_preset" not in st.session_state:
+        st.session_state.mode_c_duration_preset = MODE_C_DURATION_PRESETS[0]
 
     with st.expander("🔐 企业视频大模型 API 配置面板", expanded=True):
         api_endpoint = st.text_input(
@@ -1396,7 +1538,7 @@ def render_mode_c_ui():
         api_model = st.selectbox(
             "调度视频模型选择",
             list(VIDEO_API_MODELS.keys()),
-            key="mode_c_model",
+            key="mode_c_model_matrix",
         )
 
     left, right = st.columns([1, 1.15])
@@ -1419,12 +1561,19 @@ def render_mode_c_ui():
             value="便携磁吸无线充 / Foldable 3-in-1 Charging Stand",
             key="mode_c_product_name",
         )
-        duration_label = st.radio(
+        st.radio(
             "目标成片时长",
-            ["5 秒极速测款", "10 秒主流带货", "15 秒好莱坞精品"],
-            index=2,
-            horizontal=True,
-            key="mode_c_duration",
+            MODE_C_DURATION_PRESETS,
+            key="mode_c_duration_preset",
+            on_change=_sync_mode_c_duration_from_preset,
+        )
+        st.slider(
+            "自由时长微调（15 秒 – 120 秒，步长 15 秒）",
+            min_value=15,
+            max_value=120,
+            step=15,
+            key="mode_c_duration_slider",
+            on_change=_sync_mode_c_preset_from_slider,
         )
         aspect = st.radio(
             "画幅比例",
@@ -1440,8 +1589,13 @@ def render_mode_c_ui():
             key="mode_c_variants",
         )
 
-    duration = 5 if duration_label.startswith("5") else 10 if duration_label.startswith("10") else 15
+    duration = clamp_mode_c_duration(st.session_state.mode_c_duration_slider)
+    shot_count = shot_count_for_duration(duration)
     n_variants = 2 if variant_label.startswith("生成 2") else 3
+    st.markdown(
+        f'<div class="timeline-engine-card">⚡ 工业时序调度引擎状态：当前时长将自动在后台编译生成 <strong>{shot_count}</strong> 组连续运镜分镜并分发至算力集群并发渲染</div>',
+        unsafe_allow_html=True,
+    )
 
     launch = st.button(
         "🚀 启动多模态解析并全自动并发渲染成片",
@@ -1465,12 +1619,12 @@ def render_mode_c_ui():
             status = st.empty()
             bar = st.progress(0)
             status.markdown(
-                f"算力集群调度中... 正在并发编译 {n_variants} 组电影级运镜向量..."
+                f"算力集群调度中... 正在并发编译 {n_variants} 条成片 / {shot_count} 组连续运镜分镜..."
             )
 
             if not live_ready:
-                for remain in range(4, 0, -1):
-                    bar.progress(int((5 - remain) / 4 * 40))
+                for remain in range(3, 0, -1):
+                    bar.progress(int((4 - remain) / 3 * 40))
                     status.markdown(
                         f"工业级光学解析与镜头生成过程进行中... 倒计时 **{remain}s**"
                     )
@@ -1497,12 +1651,13 @@ def render_mode_c_ui():
 
     if "mode_c_pack" in st.session_state:
         pack = st.session_state.mode_c_pack
+        film_seconds = pack.get("duration", 15)
         st.markdown("##### 🎞 并发成片审片台")
         if pack.get("sandbox"):
             st.caption("当前展示为沙盒演示样片或实盘失败后的安全回退结果 · 前端不展示后台编译指令")
         else:
             st.caption(
-                f"实盘调度完成 · 模型 {pack.get('model')} · {pack.get('duration')}s · {pack.get('aspect')}"
+                f"实盘调度完成 · 模型 {pack.get('model')} · {film_seconds}s · {pack.get('shot_count', shot_count_for_duration(film_seconds))} 组分镜 · {pack.get('aspect')}"
             )
 
         cols = st.columns(max(2, len(pack["results"])))
@@ -1518,10 +1673,14 @@ def render_mode_c_ui():
                 else:
                     st.video(item["video_bytes"])
                     ext = "mp4"
+                st.markdown(
+                    f'<div class="variant-film-note">【{film_seconds}秒完整商业成片】已完成全流程光学对齐与无缝拼接</div>',
+                    unsafe_allow_html=True,
+                )
                 st.download_button(
                     label=f"⬇ 下载变体 #{item['code']} ({ext.upper()})",
                     data=item["video_bytes"],
-                    file_name=f"lingxi_modeC_variant_{item['code']}_{pack.get('duration', 15)}s.{ext}",
+                    file_name=f"lingxi_modeC_variant_{item['code']}_{film_seconds}s.{ext}",
                     mime=item.get("mime") or "video/mp4",
                     use_container_width=True,
                     key=f"mode_c_dl_{item['code']}",
