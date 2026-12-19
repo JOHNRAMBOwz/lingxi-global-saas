@@ -1032,20 +1032,156 @@ def build_watermarked_excel(
 
 
 # ---------- 模式 C：黑盒成片流水线（前端不展示 Prompt） ----------
+def _mode_c_model_profile(model_id: str, family: str, version: str, dialect: str, payload: dict = None) -> dict:
+    return {
+        "id": model_id,
+        "family": family,
+        "version": version,
+        "dialect": dialect,
+        "payload": dict(payload or {}),
+    }
+
+
 VIDEO_API_MODELS = {
-    "【全球旗舰模型】Kling 1.5 Pro / 2.0 (快手可灵 · 商业图生视频主力)": "kling-v1-5-pro-2-0-i2v",
-    "【全球旗舰模型】Runway Gen-3 Alpha / Turbo (好莱坞工业电影级旗舰)": "runway-gen3-alpha-turbo-i2v",
-    "【全球旗舰模型】Luma Dream Machine 1.5 / 2.0 (超真实光学景深与反射)": "luma-dream-machine-1-5-2-0",
-    "【全球旗舰模型】OpenAI Sora / Enterprise (企业级多模态对齐标准)": "openai-sora-enterprise-i2v",
-    "【全球旗舰模型】Pika 2.0 (Pika Labs · 电商特效与物理交互)": "pika-2-0-i2v",
-    "【全球旗舰模型】Google Veo (DeepMind · 电影级连贯性长视频)": "google-veo-i2v",
-    "【国内顶尖模型】Minimax Video-01 / Hailuo (海螺视频 · 物理连续运镜拟真)": "minimax-hailuo-video-01",
-    "【国内顶尖模型】Vidu 1.5 / 2.0 (生数科技 · 高动态多镜头长运镜)": "vidu-1-5-2-0-i2v",
-    "【国内顶尖模型】Tencent Hunyuan Video (腾讯混元 · 4K高拟真商业视频)": "tencent-hunyuan-video",
-    "【国内顶尖模型】Aliyun Wanx 2.1 (阿里通义万相 · 跨境电商专属渲染)": "aliyun-wanx-2-1-i2v",
-    "【国内顶尖模型】PixVerse V3 (爱诗科技 · 4K超清电商镜头对齐)": "pixverse-v3-i2v",
-    "【国内顶尖模型】Zhipu CogVideoX-5B / Pro (智谱清言 · 工业级视频渲染)": "zhipu-cogvideox-5b-pro",
+    "Kling 2.6 (快手可灵 · 最新高动态商业旗舰)": _mode_c_model_profile(
+        "kling-v2-6",
+        "kling",
+        "2.6",
+        "Kling 2.6 flagship dialect: latest high-dynamic commercial I2V, native motion continuity, cinematic temporal coherence",
+        {"model_name": "kling-v2-6", "mode": "pro", "cfg_scale": 0.55, "quality": "flagship-high-dynamic"},
+    ),
+    "Kling 2.0 Pro (快手可灵 · 超清电影级多视角)": _mode_c_model_profile(
+        "kling-v2-0-pro",
+        "kling",
+        "2.0-pro",
+        "Kling 2.0 Pro dialect: ultra-clear cinematic multi-view camera language, Pro-mode subject lock",
+        {"model_name": "kling-v2-0-pro", "mode": "pro", "cfg_scale": 0.5, "quality": "cinematic-multiview"},
+    ),
+    "Kling 1.5 Pro (快手可灵 · 高投产商业图生视频)": _mode_c_model_profile(
+        "kling-v1-5-pro",
+        "kling",
+        "1.5-pro",
+        "Kling 1.5 Pro dialect: high-ROI commercial image-to-video, stable product identity, paid-social pacing",
+        {"model_name": "kling-v1-5", "mode": "pro", "cfg_scale": 0.5, "quality": "commercial-i2v"},
+    ),
+    "Kling 1.0 (快手可灵 · 经典稳定版)": _mode_c_model_profile(
+        "kling-v1-0",
+        "kling",
+        "1.0",
+        "Kling 1.0 dialect: classic stable I2V, conservative camera motion, identity-preserving product hold",
+        {"model_name": "kling-v1", "mode": "std", "cfg_scale": 0.45, "quality": "classic-stable"},
+    ),
+    "Runway Gen-3 Alpha Turbo (好莱坞极速商业版)": _mode_c_model_profile(
+        "runway-gen3-alpha-turbo",
+        "runway",
+        "gen3-alpha-turbo",
+        "Runway Gen-3 Alpha Turbo dialect: high-speed Hollywood commercial motion, turbo inference cadence",
+        {"model": "gen3a_turbo", "speed": "turbo"},
+    ),
+    "Runway Gen-3 Alpha (好莱坞电影级标准版)": _mode_c_model_profile(
+        "runway-gen3-alpha",
+        "runway",
+        "gen3-alpha",
+        "Runway Gen-3 Alpha dialect: standard Hollywood cinematic grade, controlled camera inertia",
+        {"model": "gen3a", "speed": "standard"},
+    ),
+    "Minimax Video-01 Director (海螺 · 导演机位控制版)": _mode_c_model_profile(
+        "minimax-video-01-director",
+        "minimax",
+        "video-01-director",
+        "Minimax Video-01 Director dialect: director-level camera blocking, explicit shot-size control",
+        {"model": "video-01-director", "camera_control": True},
+    ),
+    "Minimax Video-01 Live (海螺 · 高动态物理动作版)": _mode_c_model_profile(
+        "minimax-video-01-live",
+        "minimax",
+        "video-01-live",
+        "Minimax Video-01 Live dialect: high-dynamic physical action, live-motion continuity",
+        {"model": "video-01-live", "motion": "high-dynamic"},
+    ),
+    "Vidu 2.0 (生数科技 · 多镜头超长运镜版)": _mode_c_model_profile(
+        "vidu-2-0",
+        "vidu",
+        "2.0",
+        "Vidu 2.0 dialect: multi-shot ultra-long camera travel, extended temporal span",
+        {"model": "vidu-2.0", "multi_shot": True},
+    ),
+    "Vidu 1.5 (生数科技 · 高帧率商用版)": _mode_c_model_profile(
+        "vidu-1-5",
+        "vidu",
+        "1.5",
+        "Vidu 1.5 dialect: high-frame-rate commercial motion, crisp product edges",
+        {"model": "vidu-1.5", "fps_profile": "high"},
+    ),
+    "Luma Dream Machine 2.0 (超真实光学景深)": _mode_c_model_profile(
+        "luma-dream-machine-2-0",
+        "luma",
+        "2.0",
+        "Luma Dream Machine 2.0 dialect: hyper-real optical depth of field and volumetric focus falloff",
+        {"model": "ray-2", "version": "2.0"},
+    ),
+    "Luma Dream Machine 1.5 (物理反光渲染)": _mode_c_model_profile(
+        "luma-dream-machine-1-5",
+        "luma",
+        "1.5",
+        "Luma Dream Machine 1.5 dialect: physical reflection rendering on metal, glass, and liquid surfaces",
+        {"model": "ray-1.6", "version": "1.5"},
+    ),
+    "OpenAI Sora Enterprise (官方商业对齐规范)": _mode_c_model_profile(
+        "openai-sora-enterprise",
+        "sora",
+        "enterprise",
+        "OpenAI Sora Enterprise dialect: official commercial alignment, brand-safe multimodal consistency",
+        {"model": "sora-enterprise", "alignment": "commercial"},
+    ),
+    "Pika 2.0 Turbo (Pika Labs · 电商特效增强版)": _mode_c_model_profile(
+        "pika-2-0-turbo",
+        "pika",
+        "2.0-turbo",
+        "Pika 2.0 Turbo dialect: ecommerce VFX enhancement, turbo stylized product interaction",
+        {"model": "pika-2.0-turbo", "vfx": "ecommerce"},
+    ),
+    "Aliyun Wanx 2.1 (阿里通义万相 · 跨境电商专有版)": _mode_c_model_profile(
+        "aliyun-wanx-2-1",
+        "wanx",
+        "2.1",
+        "Aliyun Wanx 2.1 dialect: cross-border ecommerce proprietary render, catalog-safe packshot language",
+        {"model": "wanx2.1-i2v", "scene": "cross-border-ecommerce"},
+    ),
+    "Tencent Hunyuan Video 1.5 (腾讯混元 · 4K写实版)": _mode_c_model_profile(
+        "tencent-hunyuan-video-1-5",
+        "hunyuan",
+        "1.5",
+        "Tencent Hunyuan Video 1.5 dialect: 4K photoreal commercial texture, broadcast-safe lighting",
+        {"model": "hunyuan-video-1.5", "resolution": "4k"},
+    ),
+    "PixVerse V3.5 (爱诗科技 · 4K电商商业运镜)": _mode_c_model_profile(
+        "pixverse-v3-5",
+        "pixverse",
+        "3.5",
+        "PixVerse V3.5 dialect: 4K ecommerce commercial camera moves, product-hero framing",
+        {"model": "v3.5", "resolution": "4k"},
+    ),
+    "Google Veo (DeepMind · 超长连贯性渲染)": _mode_c_model_profile(
+        "google-veo",
+        "veo",
+        "veo",
+        "Google Veo dialect: ultra-long temporal coherence, DeepMind cinematic continuity",
+        {"model": "veo", "coherence": "long-form"},
+    ),
 }
+
+
+def resolve_mode_c_model(model_label: str) -> dict:
+    profile = VIDEO_API_MODELS.get(model_label)
+    if isinstance(profile, dict) and profile.get("id"):
+        resolved = dict(profile)
+        resolved["label"] = model_label
+        return resolved
+    default_label = next(iter(VIDEO_API_MODELS))
+    resolved = dict(VIDEO_API_MODELS[default_label])
+    resolved["label"] = default_label
+    return resolved
 
 MODE_C_DURATION_PRESETS = [
     "🎬 15 秒短视频精品广告 (4 组分镜时序拼接 · TikTok/Reels 高投产)",
@@ -1143,11 +1279,20 @@ def _compile_hidden_shot_timeline(duration: int, variant_code: str) -> str:
     return " || ".join(beats)
 
 
-def _blackbox_variant_directives(product_name: str, duration: int, aspect: str, n_variants: int) -> list:
+def _blackbox_variant_directives(
+    product_name: str,
+    duration: int,
+    aspect: str,
+    n_variants: int,
+    model_label: str = "",
+) -> list:
     """后台静默组装多镜头时序指令；返回值仅供 API 调度，禁止回传前端展示。"""
     en_name = _product_en_token(product_name)
     seconds = clamp_mode_c_duration(duration)
     n_shots = shot_count_for_duration(seconds)
+    profile = resolve_mode_c_model(model_label)
+    dialect = profile.get("dialect") or ""
+    model_id = profile.get("id") or "kling-v2-6"
     optical = (
         "Shot on Arri Alexa LF, 35mm anamorphic lens, T1.8 shallow depth of field, "
         "Kodak Vision3 250D color science, subtle organic film grain, volumetric lighting"
@@ -1158,19 +1303,22 @@ def _blackbox_variant_directives(product_name: str, duration: int, aspect: str, 
             "A",
             f"Image-to-video of {en_name}. Variant A master: {n_shots}-shot commercial timeline, "
             f"extreme macro push-in language with seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'A')}",
+            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
+            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'A')}",
         ),
         (
             "B",
             f"Image-to-video of {en_name}. Variant B master: {n_shots}-shot commercial timeline, "
             f"orbital camera move with traveling rim light and seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'B')}",
+            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
+            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'B')}",
         ),
         (
             "C",
             f"Image-to-video of {en_name}. Variant C master: {n_shots}-shot commercial timeline, "
             f"native lifestyle interaction with seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Timeline: {_compile_hidden_shot_timeline(seconds, 'C')}",
+            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
+            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'C')}",
         ),
     ]
     return packs[: max(2, min(3, int(n_variants)))]
@@ -1210,20 +1358,43 @@ def _download_video_bytes(url: str, timeout: int = 45) -> bytes:
     return resp.content
 
 
-def _submit_i2v_job(endpoint: str, api_key: str, model_id: str, image_bytes: bytes, mime: str, directive: str, duration: int, aspect: str) -> dict:
+def _submit_i2v_job(
+    endpoint: str,
+    api_key: str,
+    model_profile: dict,
+    image_bytes: bytes,
+    mime: str,
+    directive: str,
+    duration: int,
+    aspect: str,
+) -> dict:
     base = endpoint.rstrip("/")
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    profile = model_profile if isinstance(model_profile, dict) else resolve_mode_c_model(str(model_profile or ""))
+    model_id = profile.get("id") or "kling-v2-6"
     body = {
         "model": model_id,
+        "model_id": model_id,
+        "model_name": profile.get("payload", {}).get("model_name") or model_id,
+        "model_version": profile.get("version"),
+        "model_family": profile.get("family"),
         "prompt": directive,
         "image": _image_to_data_url(image_bytes, mime),
         "image_base64": base64.b64encode(image_bytes).decode("ascii"),
         "duration": duration,
         "aspect_ratio": "9:16" if "9:16" in aspect else "16:9",
     }
+    extra_payload = profile.get("payload") or {}
+    if extra_payload.get("model"):
+        body["vendor_model"] = extra_payload.get("model")
+    for key, value in extra_payload.items():
+        if key == "model":
+            continue
+        if key not in body:
+            body[key] = value
     paths = [
         "/videos/generations",
         "/video/generations",
@@ -1423,7 +1594,10 @@ def run_mode_c_pipeline(
 ) -> dict:
     duration = clamp_mode_c_duration(duration)
     shot_count = shot_count_for_duration(duration)
-    directives = _blackbox_variant_directives(product_name, duration, aspect, n_variants)
+    model_profile = resolve_mode_c_model(model_label)
+    directives = _blackbox_variant_directives(
+        product_name, duration, aspect, n_variants, model_label=model_profile.get("label") or model_label
+    )
     mime = _guess_mime(filename)
     use_live = bool(endpoint.strip() and api_key.strip())
     results = []
@@ -1437,7 +1611,7 @@ def run_mode_c_pipeline(
                 job = _submit_i2v_job(
                     endpoint.strip(),
                     api_key.strip(),
-                    VIDEO_API_MODELS.get(model_label, "kling-v1-5-pro-2-0-i2v"),
+                    model_profile,
                     image_bytes,
                     mime,
                     directive,
@@ -1493,7 +1667,9 @@ def run_mode_c_pipeline(
         "duration": duration,
         "shot_count": shot_count,
         "aspect": aspect,
-        "model": model_label,
+        "model": model_profile.get("label") or model_label,
+        "model_id": model_profile.get("id"),
+        "model_version": model_profile.get("version"),
     }
 
 
@@ -1513,7 +1689,7 @@ def _sync_mode_c_preset_from_slider():
 def render_mode_c_ui():
     st.markdown("#### ✨ 模式 C · 多模态黑盒全自动成片流水线")
     st.caption(
-        "Blackbox Auto-Video Agent · 全矩阵 12 款商用视频模型 · 15 秒至 2 分钟多镜头时序调度 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
+        "Blackbox Auto-Video Agent · 全矩阵 18 个独立商用视频版本 · 15 秒至 2 分钟多镜头时序调度 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
     )
 
     if "mode_c_duration_slider" not in st.session_state:
@@ -1538,7 +1714,8 @@ def render_mode_c_ui():
         api_model = st.selectbox(
             "调度视频模型选择",
             list(VIDEO_API_MODELS.keys()),
-            key="mode_c_model_matrix",
+            index=0,
+            key="mode_c_model_versions",
         )
 
     left, right = st.columns([1, 1.15])
