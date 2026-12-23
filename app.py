@@ -1617,16 +1617,44 @@ def _aicost_headers(api_key: str) -> dict:
     }
 
 
-def _seedance_clip_duration(duration: int) -> int:
-    """Seedance 单镜头通常只接受 5 秒或 10 秒。"""
+def _aicost_seconds(duration: int, model_id: str) -> int:
+    """按官网文档传 seconds；Seedance2.5 支持 1-30 秒。"""
     try:
         seconds = int(duration)
     except (TypeError, ValueError):
-        seconds = 10
-    return 5 if seconds <= 5 else 10
+        seconds = 6
+    seconds = max(1, seconds)
+    model = (model_id or "").lower()
+    if "minimax" in model or "hailuo" in model or "h3" in model:
+        return min(15, max(5, seconds))
+    if "wan3" in model or "wan-3" in model:
+        return min(30, max(4, seconds))
+    if "seedance" in model:
+        return min(30, max(1, seconds))
+    return min(30, seconds)
+
+
+def _aicost_resolution(model_id: str) -> str:
+    model = (model_id or "").lower()
+    for token, value in (
+        ("1440p", "1440P"),
+        ("1080p", "1080p"),
+        ("720p", "720p"),
+        ("480p", "480p"),
+        ("2k", "2k"),
+        ("1k", "1k"),
+    ):
+        if token in model:
+            return value
+    return "720p"
 
 
 def _extract_task_id(payload) -> str:
+    if isinstance(payload, dict):
+        for key in ("task_id", "id", "job_id", "generation_id"):
+            value = payload.get(key)
+            if value:
+                return str(value)
     task_id = _extract_nested_value(payload, {"task_id", "id", "job_id", "generation_id"})
     return str(task_id) if task_id else ""
 
@@ -1675,106 +1703,90 @@ def _submit_i2v_job(
 ) -> dict:
     headers = _aicost_headers(api_key)
     profile = model_profile if isinstance(model_profile, dict) else resolve_mode_c_model(str(model_profile or ""))
-    model_id = _clean_gateway_input(profile.get("id") or "seedance-2.5")
-    image_base64_or_url = _image_to_data_url(image_bytes, mime)
-    compiled_cinema_prompt = directive
+    model_id = _clean_gateway_input(profile.get("id") or "seedance2.5")
+    image_data_url = _image_to_data_url(image_bytes, mime)
+    model_lower = model_id.lower()
     payload = {
         "model": model_id,
-        "prompt": compiled_cinema_prompt,
-        "image": image_base64_or_url,
-        "duration": _seedance_clip_duration(duration),
+        "prompt": directive,
+        "seconds": _aicost_seconds(duration, model_id),
         "aspect_ratio": "9:16" if "竖屏" in aspect else "16:9",
+        "resolution": _aicost_resolution(model_id),
     }
+    if "minimax" in model_lower or "hailuo" in model_lower or model_lower.startswith("h3") or "-h3" in model_lower:
+        payload["reference_images"] = [image_data_url]
+    else:
+        payload["images"] = [image_data_url]
     base = normalize_aicost_base(endpoint) or _clean_gateway_input(endpoint).rstrip("/")
-    submit_paths = ["/video/generations", "/videos/generations"]
+    url = f"{base.rstrip('/')}/videos"
     logs = []
-    last_err = "no endpoint accepted the job"
-
-    for idx, path in enumerate(submit_paths):
-        url = f"{base.rstrip('/')}{path}"
-        log = {
-            "action": f"POST {path}",
-            "url": url,
-            "headers": _redact_headers(headers),
-            "payload": _truncate_payload_for_log(payload),
-            "base": base,
-        }
+    log = {
+        "action": "POST /v1/videos",
+        "url": url,
+        "headers": _redact_headers(headers),
+        "payload": _truncate_payload_for_log(payload),
+        "base": base,
+    }
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
+        log["status_code"] = resp.status_code
+        log["response_text"] = (resp.text or "")[:4000]
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "video/" in ctype or "octet-stream" in ctype:
+            log["response"] = {"binary_video": True, "bytes": len(resp.content)}
+            logs.append(log)
+            return {
+                "status": "done",
+                "video_bytes": resp.content,
+                "video_url": "",
+                "logs": logs,
+            }
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=60)
-            log["status_code"] = resp.status_code
-            log["response_text"] = (resp.text or "")[:4000]
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "video/" in ctype or "octet-stream" in ctype:
-                log["response"] = {"binary_video": True, "bytes": len(resp.content)}
-                logs.append(log)
-                return {
-                    "status": "done",
-                    "video_bytes": resp.content,
-                    "video_url": "",
-                    "logs": logs,
-                }
-            try:
-                data = resp.json()
-            except Exception:
-                data = {"raw_text": (resp.text or "")[:2000]}
-            log["response"] = data
-            logs.append(log)
-            if resp.status_code == 404 and idx == 0:
-                last_err = f"{url} -> HTTP 404"
-                continue
-            if resp.status_code >= 400:
-                raise RuntimeError(f"{url} -> HTTP {resp.status_code}: {(resp.text or '')[:500]}")
-            video_url = _extract_video_url(data)
-            video_b64 = _extract_nested_value(data, {"video_base64", "b64_json"})
-            task_id = _extract_task_id(data)
-            if video_url:
-                return {
-                    "status": "done",
-                    "video_bytes": _download_aicost_video(base, task_id, headers, video_url),
-                    "video_url": video_url,
-                    "logs": logs,
-                }
-            if isinstance(video_b64, str) and len(video_b64) > 200 and not video_b64.startswith("http"):
-                raw = video_b64.split(",")[-1]
-                return {
-                    "status": "done",
-                    "video_bytes": base64.b64decode(raw),
-                    "video_url": "",
-                    "logs": logs,
-                }
-            if task_id:
-                return {
-                    "status": "queued",
-                    "task_id": str(task_id),
-                    "poll_base": base,
-                    "poll_path": path,
-                    "headers": headers,
-                    "logs": logs,
-                }
-            last_err = f"{url} -> accepted without task id"
-            raise RuntimeError(last_err)
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            log["error"] = f"{type(exc).__name__}: {exc}"
-            log["response_text"] = log["error"]
-            logs.append(log)
-            last_err = f"{url} -> {type(exc).__name__}: {exc}"
-            raise RuntimeError(last_err) from exc
-    raise RuntimeError(last_err)
+            data = resp.json()
+        except Exception:
+            data = {"raw_text": (resp.text or "")[:2000]}
+        log["response"] = data
+        logs.append(log)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{url} -> HTTP {resp.status_code}: {(resp.text or '')[:800]}")
+        video_url = _extract_video_url(data)
+        task_id = _extract_task_id(data)
+        if video_url:
+            return {
+                "status": "done",
+                "video_bytes": _download_aicost_video(base, task_id, headers, video_url),
+                "video_url": video_url,
+                "logs": logs,
+            }
+        if task_id:
+            return {
+                "status": "queued",
+                "task_id": str(task_id),
+                "poll_base": base,
+                "headers": headers,
+                "logs": logs,
+            }
+        raise RuntimeError(f"{url} -> accepted without task id: {(resp.text or '')[:500]}")
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        log["error"] = f"{type(exc).__name__}: {exc}"
+        log["response_text"] = log["error"]
+        logs.append(log)
+        raise RuntimeError(f"{url} -> {type(exc).__name__}: {exc}") from exc
 
 
 def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, progress_cb=None) -> dict:
     task_id = job["task_id"]
     base = (job.get("poll_base") or "").rstrip("/")
     headers = job["headers"]
-    poll_path = job.get("poll_path") or "/video/generations"
-    url = f"{base}{poll_path}/{task_id}"
+    url = f"{base}/videos/{task_id}"
     logs = list(job.get("logs") or [])
     deadline = time.time() + timeout_s
+    missing_hits = 0
     while time.time() < deadline:
         log = {
-            "action": f"GET {poll_path}/{{task_id}}",
+            "action": "GET /v1/videos/{task_id}",
             "url": url,
             "headers": _redact_headers(headers),
         }
@@ -1788,21 +1800,38 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
                 data = {"raw_text": (resp.text or "")[:2000]}
             log["response"] = data
             logs.append(log)
-            if resp.status_code < 400:
-                status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").lower()
-                video_url = _extract_video_url(data)
+            if resp.status_code == 404:
+                missing_hits += 1
+                if missing_hits >= 3:
+                    raise RuntimeError(f"{url} -> HTTP 404: {(resp.text or '')[:500]}")
+            elif resp.status_code >= 400:
+                raise RuntimeError(f"{url} -> HTTP {resp.status_code}: {(resp.text or '')[:500]}")
+            else:
+                missing_hits = 0
+                status = ""
+                if isinstance(data, dict):
+                    status = str(data.get("status") or data.get("state") or data.get("task_status") or "").strip().lower()
+                if not status:
+                    status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").strip().lower()
+                video_url = ""
+                if isinstance(data, dict):
+                    for key in ("result_url", "video_url", "url", "download_url", "output_url"):
+                        candidate = data.get(key)
+                        if isinstance(candidate, str) and candidate.startswith("http"):
+                            video_url = candidate
+                            break
+                if not video_url:
+                    video_url = _extract_video_url(data)
                 if progress_cb:
                     progress_cb(status or "polling", data.get("progress") if isinstance(data, dict) else None)
                 if status in {"failed", "error", "canceled", "cancelled", "failure"}:
                     raise RuntimeError(str(_extract_nested_value(data, {"fail_reason", "error", "message"}) or "remote task failed"))
-                if status in {"succeeded", "completed"}:
-                    if not video_url:
-                        raise RuntimeError("task completed but MP4 url missing")
+                if status in {"succeeded", "completed", "success"}:
                     video_bytes = _download_aicost_video(base, task_id, headers, video_url)
                     logs.append(
                         {
-                            "action": "DOWNLOAD",
-                            "url": video_url,
+                            "action": "GET /v1/videos/{task_id}/content",
+                            "url": video_url or f"{base}/videos/{task_id}/content",
                             "headers": _redact_headers(headers),
                             "bytes": len(video_bytes),
                             "response_text": f"downloaded {len(video_bytes)} bytes",
