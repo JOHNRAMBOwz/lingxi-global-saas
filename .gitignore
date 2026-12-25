@@ -20,6 +20,7 @@ desktop.ini
 
 # Local junk
 新建 文本文档.txt
+backend/logs/
 
 # Optional large local assets (keep repo lean for Streamlit Cloud)
 demo_assets/_candidates/

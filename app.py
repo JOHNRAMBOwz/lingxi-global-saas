@@ -14,6 +14,8 @@ from openpyxl.styles import Font, Alignment, PatternFill
 import requests
 from PIL import Image, ImageEnhance
 
+from backend.ops_log import read_ops_events, write_ops_event
+
 # 页面基础配置
 st.set_page_config(
     page_title="灵希海外 · 美区商业广告分镜与视觉资产编译系统 v3.3 PRO · 企业定型版",
@@ -1283,7 +1285,30 @@ def _truncate_payload_for_log(payload: dict) -> dict:
 def append_mode_c_gateway_log(event: dict):
     logs = st.session_state.setdefault("mode_c_gateway_logs", [])
     logs.append(event)
-    st.session_state.mode_c_gateway_logs = logs[-40:]
+    st.session_state.mode_c_gateway_logs = logs[-80:]
+    write_ops_event(event)
+
+
+def mode_c_ops_unlocked() -> bool:
+    expected = os.environ.get("LINGXI_OPS_CODE", "LX-OPS-2026")
+    typed = _clean_gateway_input(st.session_state.get("mode_c_ops_code", ""))
+    return bool(typed) and typed == expected
+
+
+def render_mode_c_ops_panel():
+    if str(st.query_params.get("ops", "")).strip() != "1":
+        return
+    st.markdown("#### 内部调试台 / Internal Console")
+    st.caption("此页只给内部查看。This page is not shown on the customer link.")
+    st.text_input("内部调试码 / Internal code", type="password", key="mode_c_ops_code")
+    if not mode_c_ops_unlocked():
+        st.warning("请输入内部调试码。Enter the internal code.")
+        return
+    events = st.session_state.get("mode_c_gateway_logs") or read_ops_events(120)
+    if not events:
+        st.info("还没有内部日志。No internal logs yet.")
+    else:
+        st.json(events)
 
 
 def _parse_aicost_model_ids(data) -> list:
@@ -1686,7 +1711,7 @@ def _download_aicost_video(base: str, task_id: str, headers: dict, video_url: st
             authed.raise_for_status()
             return authed.content
     content_url = f"{base}/videos/{task_id}/content"
-    resp = requests.get(content_url, headers=headers, timeout=90)
+    resp = requests.get(content_url, headers=headers, timeout=180)
     resp.raise_for_status()
     return resp.content
 
@@ -1776,7 +1801,7 @@ def _submit_i2v_job(
         raise RuntimeError(f"{url} -> {type(exc).__name__}: {exc}") from exc
 
 
-def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, progress_cb=None) -> dict:
+def _poll_i2v_job(job: dict, timeout_s: int = 900, interval_s: float = 3.0, progress_cb=None) -> dict:
     task_id = job["task_id"]
     base = (job.get("poll_base") or "").rstrip("/")
     headers = job["headers"]
@@ -1784,6 +1809,18 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
     logs = list(job.get("logs") or [])
     deadline = time.time() + timeout_s
     missing_hits = 0
+    last_status = ""
+    last_progress = None
+    last_poll_log = None
+
+    def _remember_poll(log: dict, status: str):
+        nonlocal last_poll_log, last_status
+        if status != last_status or not logs or logs[-1].get("action") != "GET /v1/videos/{task_id}":
+            logs.append(log)
+        else:
+            last_poll_log = log
+        last_status = status or last_status
+
     while time.time() < deadline:
         log = {
             "action": "GET /v1/videos/{task_id}",
@@ -1799,12 +1836,13 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
             except Exception:
                 data = {"raw_text": (resp.text or "")[:2000]}
             log["response"] = data
-            logs.append(log)
             if resp.status_code == 404:
+                logs.append(log)
                 missing_hits += 1
                 if missing_hits >= 3:
                     raise RuntimeError(f"{url} -> HTTP 404: {(resp.text or '')[:500]}")
             elif resp.status_code >= 400:
+                logs.append(log)
                 raise RuntimeError(f"{url} -> HTTP {resp.status_code}: {(resp.text or '')[:500]}")
             else:
                 missing_hits = 0
@@ -1813,6 +1851,11 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
                     status = str(data.get("status") or data.get("state") or data.get("task_status") or "").strip().lower()
                 if not status:
                     status = str(_extract_nested_value(data, {"status", "state", "task_status"}) or "").strip().lower()
+                if isinstance(data, dict):
+                    last_progress = data.get("progress")
+                    nested = data.get("data")
+                    if last_progress is None and isinstance(nested, dict):
+                        last_progress = nested.get("progress")
                 video_url = ""
                 if isinstance(data, dict):
                     for key in ("result_url", "video_url", "url", "download_url", "output_url"):
@@ -1820,12 +1863,25 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
                         if isinstance(candidate, str) and candidate.startswith("http"):
                             video_url = candidate
                             break
+                    nested = data.get("data")
+                    if not video_url and isinstance(nested, dict):
+                        for key in ("result_url", "video_url", "url", "download_url", "output_url"):
+                            candidate = nested.get(key)
+                            if isinstance(candidate, str) and candidate.startswith("http"):
+                                video_url = candidate
+                                break
                 if not video_url:
                     video_url = _extract_video_url(data)
+                _remember_poll(log, status)
                 if progress_cb:
-                    progress_cb(status or "polling", data.get("progress") if isinstance(data, dict) else None)
+                    progress_cb(status or "polling", last_progress)
                 if status in {"failed", "error", "canceled", "cancelled", "failure"}:
-                    raise RuntimeError(str(_extract_nested_value(data, {"fail_reason", "error", "message"}) or "remote task failed"))
+                    raise RuntimeError(
+                        str(
+                            _extract_nested_value(data, {"fail_reason", "error_message", "error", "message"})
+                            or "remote task failed"
+                        )
+                    )
                 if status in {"succeeded", "completed", "success"}:
                     video_bytes = _download_aicost_video(base, task_id, headers, video_url)
                     logs.append(
@@ -1845,7 +1901,11 @@ def _poll_i2v_job(job: dict, timeout_s: int = 300, interval_s: float = 3.0, prog
             log["response_text"] = log["error"]
             logs.append(log)
         time.sleep(interval_s)
-    raise RuntimeError("poll timeout")
+    if last_poll_log and (not logs or logs[-1] is not last_poll_log):
+        logs.append(last_poll_log)
+    raise RuntimeError(
+        f"poll timeout after {timeout_s}s; task_id={task_id}; last status={last_status or 'unknown'}; progress={last_progress}"
+    )
 
 
 def _fit_cover(img: Image.Image, width: int, height: int) -> Image.Image:
@@ -1993,7 +2053,7 @@ def run_mode_c_pipeline(
                 logs.extend(job.get("logs") or [])
                 video_url = job.get("video_url") or ""
                 if job.get("status") == "queued":
-                    polled = _poll_i2v_job(job, timeout_s=300, interval_s=3.0)
+                    polled = _poll_i2v_job(job, timeout_s=900, interval_s=3.0)
                     video_bytes = polled["video_bytes"]
                     video_url = polled.get("video_url") or video_url
                     logs = polled.get("logs") or logs
@@ -2205,18 +2265,20 @@ def render_mode_c_ui():
                     st.session_state.mode_c_models_fetch_ok = ""
                     if not st.session_state.mode_c_models_fetch_text:
                         st.session_state.mode_c_models_fetch_text = "网关未返回可用模型列表。"
+                    write_ops_event(
+                        {
+                            "action": "FETCH_MODELS",
+                            "status_code": st.session_state.mode_c_models_fetch_status,
+                            "response_text": (st.session_state.mode_c_models_fetch_text or "")[:4000],
+                        }
+                    )
 
         if st.session_state.get("mode_c_models_fetch_ok"):
             st.success(st.session_state.mode_c_models_fetch_ok)
         fetch_status = st.session_state.get("mode_c_models_fetch_status")
         fetch_text = st.session_state.get("mode_c_models_fetch_text") or ""
         if fetch_text and not st.session_state.get("mode_c_models_fetch_ok"):
-            if fetch_status in {401, 403, 500}:
-                st.error(f"网关模型列表拉取失败，HTTP {fetch_status}。以下为网关原生 Response Text：")
-                st.code(fetch_text, language="text")
-            else:
-                st.error("网关模型列表拉取失败。以下为返回内容：")
-                st.code(fetch_text, language="text")
+            st.error("模型列表获取失败，请检查密钥后重试。 / Failed to load models. Check the API key and try again.")
 
         remote_models = st.session_state.get("mode_c_remote_models") or []
         model_options = remote_models if remote_models else list(VIDEO_API_MODELS.keys())
@@ -2333,31 +2395,25 @@ def render_mode_c_ui():
         else:
             live_ready = bool(_clean_gateway_input(api_endpoint) and _clean_gateway_input(api_key))
             if not live_ready:
-                st.info(
-                    "当前运行在【现场沙盒演示模式】（若需接入实盘算力，请在上方配置贵司 API Key）"
-                )
+                st.info("当前是演示模式，不会调用真实生成。 / Demo mode. Live generation is off.")
 
             status = st.empty()
             bar = st.progress(0)
-            status.markdown(
-                f"算力集群调度中... 正在并发编译 {n_variants} 条成片 / {shot_count} 组连续运镜分镜..."
-            )
+            status.markdown("正在生成，请稍候。 / Generating, please wait.")
 
             if not live_ready:
                 for remain in range(3, 0, -1):
                     bar.progress(int((4 - remain) / 3 * 40))
-                    status.markdown(
-                        f"工业级光学解析与镜头生成过程进行中... 倒计时 **{remain}s**"
-                    )
+                    status.markdown(f"正在生成，请稍候。 / Generating, please wait. {remain}s")
                     time.sleep(1.0)
 
             def _cb(ratio):
                 bar.progress(min(99, int(40 + ratio * 55) if not live_ready else int(ratio * 95)))
 
             spinner_text = (
-                f"算力集群正在通过 AICost 渲染 {api_model} 成片... 每 3 秒自动轮询"
+                "正在生成，请稍候。单条最多等待 15 分钟。 / Generating, please wait. Up to 15 minutes per video."
                 if live_ready
-                else "沙盒演示渲染中..."
+                else "正在生成演示样片。 / Preparing demo preview."
             )
             with st.spinner(spinner_text):
                 pack = run_mode_c_pipeline(
@@ -2376,19 +2432,33 @@ def render_mode_c_ui():
                 for event in pack["gateway_logs"]:
                     append_mode_c_gateway_log(event)
             bar.progress(100)
-            status.markdown("成片封装完成 · 变体已就绪，可并排审片与下载。")
+            live_ok = int(pack.get("live_ok") or 0)
+            total = len(pack.get("results") or [])
+            if live_ready and live_ok == total and total:
+                status.markdown("生成成功。 / Generation succeeded.")
+            elif live_ready and live_ok:
+                status.markdown("部分生成成功。 / Some videos succeeded.")
+            elif live_ready:
+                status.markdown("生成失败。 / Generation failed.")
+            else:
+                status.markdown("演示样片已就绪。 / Demo preview is ready.")
             st.session_state.mode_c_pack = pack
 
     if "mode_c_pack" in st.session_state:
         pack = st.session_state.mode_c_pack
         film_seconds = pack.get("duration", 15)
-        st.markdown("##### 🎞 并发成片审片台")
-        if pack.get("sandbox"):
-            st.caption("当前展示为沙盒演示样片或实盘失败后的安全回退结果 · 前端不展示后台编译指令")
+        live_ok = int(pack.get("live_ok") or 0)
+        total = len(pack.get("results") or [])
+        st.markdown("##### 成片结果 / Results")
+        if pack.get("live_ok") or any(item.get("source") == "live" for item in pack.get("results") or []):
+            if live_ok == total and total:
+                st.success("生成成功，可以预览和下载。 / Generation succeeded. You can preview and download.")
+            else:
+                st.warning("部分生成成功。失败的条目没有成片。 / Some videos succeeded. Failed items have no film.")
+        elif any(item.get("source") == "sandbox-fallback" for item in pack.get("results") or []):
+            st.error("生成失败，请稍后重试。 / Generation failed. Please try again later.")
         else:
-            st.caption(
-                f"实盘调度完成 · 模型 {pack.get('model')} · {film_seconds}s · {pack.get('shot_count', shot_count_for_duration(film_seconds))} 组分镜 · {pack.get('aspect')}"
-            )
+            st.info("当前展示的是演示样片，不是实盘成片。 / This is a demo preview, not a live film.")
 
         cols = st.columns(max(2, len(pack["results"])))
         for col, item in zip(cols, pack["results"]):
@@ -2397,6 +2467,14 @@ def render_mode_c_ui():
                     f'<div class="variant-label">{item["label"]}</div>',
                     unsafe_allow_html=True,
                 )
+                source = item.get("source")
+                if source == "sandbox-fallback":
+                    st.error(f"变体 #{item['code']} 生成失败 / Variant #{item['code']} failed")
+                    continue
+                if source == "live":
+                    st.success(f"变体 #{item['code']} 生成成功 / Variant #{item['code']} succeeded")
+                else:
+                    st.info(f"变体 #{item['code']} 演示样片 / Variant #{item['code']} demo preview")
                 if item.get("mime") == "image/gif":
                     st.image(item["video_bytes"], use_container_width=True)
                     ext = "gif"
@@ -2406,12 +2484,8 @@ def render_mode_c_ui():
                     else:
                         st.video(item["video_bytes"])
                     ext = "mp4"
-                st.markdown(
-                    f'<div class="variant-film-note">【{film_seconds}秒完整商业成片】已完成全流程光学对齐与无缝拼接</div>',
-                    unsafe_allow_html=True,
-                )
                 st.download_button(
-                    label=f"⬇ 下载变体 #{item['code']} ({ext.upper()})",
+                    label=f"下载变体 #{item['code']} / Download #{item['code']} ({ext.upper()})",
                     data=item["video_bytes"],
                     file_name=f"lingxi_modeC_variant_{item['code']}_{film_seconds}s.{ext}",
                     mime=item.get("mime") or "video/mp4",
@@ -2419,14 +2493,7 @@ def render_mode_c_ui():
                     key=f"mode_c_dl_{item['code']}",
                 )
 
-    gateway_logs = st.session_state.get("mode_c_gateway_logs") or []
-    live_failed = any(item.get("action") == "LIVE_FALLBACK" for item in gateway_logs)
-    with st.expander("🔍 AICost 调用实时响应报文", expanded=live_failed):
-        if not gateway_logs:
-            st.caption("尚未产生网关调用。填写 API Key 并启动实盘渲染后，这里会显示提交地址、请求体与原始响应。")
-        else:
-            st.caption("Authorization 已脱敏；图片 Base64 已截断。用于现场与技术人员对齐 Debug。")
-            st.json(gateway_logs)
+    render_mode_c_ops_panel()
 
 
 def render_quick_add_form(prefix: str):
