@@ -1716,6 +1716,34 @@ def _download_aicost_video(base: str, task_id: str, headers: dict, video_url: st
     return resp.content
 
 
+def _public_browser_video_url(url: str) -> str:
+    """Return a result URL the browser can open directly, without the API key."""
+    clean = (url or "").strip()
+    if not clean.startswith("http"):
+        return ""
+    lowered = clean.lower().rstrip("/")
+    if "/videos/" in lowered and lowered.endswith("/content"):
+        return ""
+    try:
+        resp = requests.get(
+            clean,
+            timeout=12,
+            stream=True,
+            allow_redirects=True,
+            headers={"Range": "bytes=0-0"},
+        )
+        status = resp.status_code
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        resp.close()
+        if status not in (200, 206):
+            return ""
+        if "json" in ctype or "text/html" in ctype or "text/plain" in ctype:
+            return ""
+        return clean
+    except Exception:
+        return ""
+
+
 def _submit_i2v_job(
     endpoint: str,
     api_key: str,
@@ -2064,6 +2092,7 @@ def run_mode_c_pipeline(
                     "label": label,
                     "video_bytes": video_bytes,
                     "video_url": video_url,
+                    "public_url": _public_browser_video_url(video_url),
                     "mime": "video/mp4",
                     "source": "live",
                     "logs": logs,
@@ -2479,13 +2508,26 @@ def render_mode_c_ui():
                     st.image(item["video_bytes"], use_container_width=True)
                     ext = "gif"
                 else:
-                    if item.get("video_url"):
-                        st.video(item["video_url"])
+                    public_url = (item.get("public_url") or "").strip()
+                    if public_url:
+                        st.video(public_url)
                     else:
                         st.video(item["video_bytes"])
                     ext = "mp4"
+                public_url = (item.get("public_url") or "").strip()
+                if public_url and ext == "mp4":
+                    st.link_button(
+                        f"直接下载变体 #{item['code']} / Download #{item['code']}",
+                        public_url,
+                        use_container_width=True,
+                    )
+                    st.caption("浏览器会直接保存成片，不用再经过本页转发。 / The browser saves the film directly.")
                 st.download_button(
-                    label=f"下载变体 #{item['code']} / Download #{item['code']} ({ext.upper()})",
+                    label=(
+                        f"备用下载变体 #{item['code']} / Backup download #{item['code']} ({ext.upper()})"
+                        if public_url and ext == "mp4"
+                        else f"下载变体 #{item['code']} / Download #{item['code']} ({ext.upper()})"
+                    ),
                     data=item["video_bytes"],
                     file_name=f"lingxi_modeC_variant_{item['code']}_{film_seconds}s.{ext}",
                     mime=item.get("mime") or "video/mp4",
