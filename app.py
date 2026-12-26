@@ -6,6 +6,8 @@ import os
 import time
 import json
 import base64
+import shutil
+import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote
@@ -1461,53 +1463,17 @@ def fetch_aicost_gateway_models(api_key: str) -> dict:
 
 
 MODE_C_DURATION_PRESETS = [
-    "🎬 15 秒短视频精品广告 (4 组分镜时序拼接 · TikTok/Reels 高投产)",
-    "🎬 30 秒深度种草解说 (8 组分镜时序拼接 · 痛点挖掘+背书)",
-    "🎬 60 秒 / 1分钟完整全案 (15 组分镜时序级联 · 独立站/产品详情)",
-    "🎬 120 秒 / 2分钟品牌微电影 (24 组分镜长篇故事 · YouTube/众筹大片)",
+    "🎬 15 秒短视频高投产广告 (TikTok/Reels 黄金投放周期)",
+    "🎬 30 秒深度种草商业全案 (独立站/亚马逊产品解说)",
+    "🎬 60 秒长视频全流程全案 (多段时序分镜级联)",
 ]
 MODE_C_PRESET_SECONDS = {
     MODE_C_DURATION_PRESETS[0]: 15,
     MODE_C_DURATION_PRESETS[1]: 30,
     MODE_C_DURATION_PRESETS[2]: 60,
-    MODE_C_DURATION_PRESETS[3]: 120,
 }
-MODE_C_SHOT_PLAN = {
-    15: 4,
-    30: 8,
-    45: 12,
-    60: 15,
-    75: 17,
-    90: 20,
-    105: 22,
-    120: 24,
-}
-MODE_C_SHOT_BEATS = [
-    "hero packshot open with controlled slow push-in",
-    "extreme macro pass across material grain and specular edges",
-    "orbital rim-light wrap around the product silhouette",
-    "lifestyle hand-in-frame practical use beat",
-    "low-angle prestige pedestal move with volumetric shafts",
-    "top-down commercial flat-lay transition into three-quarter view",
-    "pain-point close-up then confident product resolution",
-    "social-proof endorsement tableau with clean negative space",
-    "feature explainer insert with precise mechanical detail",
-    "environment establishing shot that relocates the hero product",
-    "reflection and refraction study on glass, metal, or liquid surfaces",
-    "kinetic whip-pan into a locked-off commercial beauty frame",
-    "before-after match cut emphasizing the core benefit",
-    "handheld native UGC texture with honest material response",
-    "crane-down reveal from logo-safe sky into the product body",
-    "split-second impact beat then settle into brand lockup framing",
-    "detail montage of accessories, ports, textures, and finish",
-    "emotional close portrait interaction without covering the SKU",
-    "architectural wide that keeps the product as the vanishing-point anchor",
-    "slow-motion particle, steam, or fabric response around the product",
-    "comparison lineup with the hero SKU remaining sharpest",
-    "CTA end-card approach with centered packshot and safe margins",
-    "night-to-day lighting continuity pass across the same hero angle",
-    "final seamless loop-ready beauty hold for paid social delivery",
-]
+MODE_C_MAX_REFERENCE_IMAGES = 8
+MODE_C_SINGLE_PASS_SECONDS = 30
 
 MODE_C_VARIANTS = [
     ("A", "成片变体 #A (微距推轨镜头)"),
@@ -1528,32 +1494,173 @@ def _product_en_token(product_name: str) -> str:
 
 
 def clamp_mode_c_duration(duration: int) -> int:
-    value = int(duration or 15)
-    value = max(15, min(120, value))
-    stepped = int(round(value / 15.0) * 15)
-    return max(15, min(120, stepped))
+    try:
+        value = int(duration or 15)
+    except (TypeError, ValueError):
+        value = 15
+    if value <= 15:
+        return 15
+    if value <= 30:
+        return 30
+    return 60
 
 
 def shot_count_for_duration(duration: int) -> int:
+    """同场景三段推进；60 秒拆成两段级联，每段仍是 3 段。"""
     seconds = clamp_mode_c_duration(duration)
-    if seconds in MODE_C_SHOT_PLAN:
-        return MODE_C_SHOT_PLAN[seconds]
-    return max(4, int(round(seconds / 5.0)))
+    return 6 if seconds > MODE_C_SINGLE_PASS_SECONDS else 3
 
 
-def _compile_hidden_shot_timeline(duration: int, variant_code: str) -> str:
-    n_shots = shot_count_for_duration(duration)
+def mode_c_segment_seconds(duration: int) -> list:
     seconds = clamp_mode_c_duration(duration)
-    beats = []
-    for idx in range(n_shots):
-        beat = MODE_C_SHOT_BEATS[idx % len(MODE_C_SHOT_BEATS)]
-        start = round(idx * seconds / n_shots, 2)
-        end = round((idx + 1) * seconds / n_shots, 2)
-        beats.append(
-            f"Shot {idx + 1}/{n_shots} [{start:.2f}s-{end:.2f}s]: {beat}, "
-            f"variant {variant_code} continuity lock, seamless match-cut"
+    if seconds <= MODE_C_SINGLE_PASS_SECONDS:
+        return [seconds]
+    return [MODE_C_SINGLE_PASS_SECONDS, seconds - MODE_C_SINGLE_PASS_SECONDS]
+
+
+def _mode_c_reference_blob(product_name: str, filenames=None) -> str:
+    names = " ".join(str(name or "") for name in (filenames or []))
+    return f"{product_name or ''} {names}".lower()
+
+
+def _mode_c_is_speaker_reference(product_name: str, filenames=None) -> bool:
+    blob = _mode_c_reference_blob(product_name, filenames)
+    return any(token in blob for token in ("speaker", "音箱", "mode_c_demo_speaker", "suction"))
+
+
+def _mode_c_clock(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def _mode_c_phase_windows(seconds: int) -> tuple:
+    seconds = max(1, int(seconds))
+    if seconds <= 15:
+        return (0, 4, 10, seconds)
+    hook_end = max(1, int(round(seconds * 8 / 30.0)))
+    demo_end = max(hook_end + 1, int(round(seconds * 20 / 30.0)))
+    if demo_end >= seconds:
+        demo_end = seconds - 1
+    return (0, hook_end, demo_end, seconds)
+
+
+def _compile_mode_c_directive(
+    product_name: str,
+    duration: int,
+    aspect: str,
+    variant_code: str,
+    segment_index: int = 0,
+    segment_count: int = 1,
+    segment_seconds: int = 30,
+    filenames=None,
+) -> str:
+    """后台静默组装同场景三段推进指令；返回值仅供 API 调度，禁止回传前端展示。"""
+    en_name = _product_en_token(product_name)
+    speaker = _mode_c_is_speaker_reference(product_name, filenames)
+    seconds = max(1, int(segment_seconds or duration or 15))
+    start, hook_end, demo_end, end = _mode_c_phase_windows(seconds)
+    aspect_txt = "9:16 vertical TikTok/Reels framing" if "9:16" in aspect else "16:9 horizontal YouTube/DTC framing"
+    if speaker:
+        identity = (
+            "STRICT REQUIREMENT: Keep the exact physical product shown in the reference image throughout the entire shot. "
+            "Preserve the exact circular body, button icons (phone/play/power), edges, and suction cup mount. "
+            "Do NOT alter product shape. Do NOT add any imaginary logos or text."
         )
-    return " || ".join(beats)
+        environment = (
+            "Environment continuity: Modern misty bathroom glass environment with real water droplets. "
+            "This reference-image background stays constant for the whole film. "
+            "Do not teleport to a studio, lawn, tabletop, underwater void, or any unrelated location."
+        )
+        anti = (
+            "Strict anti-morphing: Preserve exact circular product shape, grey button layout, and suction cup from the reference image. "
+            "No human hands, no extra fingers, no imaginary text/logos, no scene teleportation."
+        )
+    else:
+        identity = (
+            "STRICT REQUIREMENT: Keep the exact physical product shown in the reference image throughout the entire shot. "
+            "Preserve its exact body shape, controls, edges, materials, and mounting hardware. "
+            "Do NOT alter product shape. Do NOT add any imaginary logos or text."
+        )
+        environment = (
+            "Environment continuity: Keep the exact environment, background, mounting surface, and lighting already present in the reference image. "
+            "Do not relocate the product or change to an unrelated scene."
+        )
+        anti = (
+            "Strict anti-morphing: Preserve the exact product shape, control layout, materials, and mounting details from the reference image. "
+            "No human hands, no extra fingers, no imaginary text/logos, no scene teleportation."
+        )
+    camera = {
+        "A": "Variant A camera: smooth slow push-in. Keep the whole product readable and centered.",
+        "B": "Variant B camera: gentle small-angle orbit around the same mounted product, showing thickness without leaving the reference environment.",
+        "C": "Variant C camera: locked-off steady commercial angle with subtle natural light change inside the same environment.",
+    }.get(variant_code, "Variant camera: smooth slow push-in. Keep the whole product readable.")
+    if speaker:
+        if segment_index == 0:
+            phase_1 = (
+                "Camera glides through soft atmospheric steam, slowly pushing in toward the exact product firmly mounted on the surface. "
+                "Real water droplets bead and run down its matte body."
+            )
+            phase_2 = (
+                "Extreme macro focus on the circular button console and textured edges. "
+                "Water droplets vibrate dynamically across the surface in sync with acoustic bass resonance. "
+                "Honest physical deformation, zero CGI gloss. The product body stays recognizable in frame."
+            )
+            phase_3 = (
+                "Smooth pull-back reveal showing the clean hero product locked in place, warm natural ambient illumination, flawless commercial finish."
+            )
+        else:
+            phase_1 = (
+                "Continue in the same misty bathroom glass environment. The same speaker remains mounted in place. "
+                "A light water stream and real droplets move across the matte body. Do not change location."
+            )
+            phase_2 = (
+                "Stay on the circular button console and textured edges. Droplets tremble with acoustic resonance. "
+                "Steam clears slowly. No hands enter the frame. The product body stays recognizable."
+            )
+            phase_3 = (
+                "Smooth pull-back reveal showing the clean hero product locked in place, warm natural ambient illumination, flawless commercial finish."
+            )
+        physics = (
+            "Show waterproofing and sound through water impact, droplets trembling with the music, and steam clearing. "
+            "Do not introduce a person or a hand."
+        )
+    else:
+        phase_1 = (
+            "Camera slowly pushes in toward the exact product inside the reference environment. "
+            "Existing surface texture, edges, and practical light stay physically consistent."
+        )
+        phase_2 = (
+            "Closer view of the real controls, edges, and material finish already visible in the reference image. "
+            "Do not invent parts, and keep the product body recognizable in frame."
+        )
+        phase_3 = (
+            "Smooth pull-back reveal showing the clean hero product locked in the same place, with the same natural ambient light."
+        )
+        physics = "Use only physical light, texture, and the motion already plausible in the reference scene. Do not introduce a person or a hand."
+    if segment_count > 1 and segment_index == 0:
+        phase_3 = (
+            "Settle on a stable hero hold of the same product in the same environment, ready to continue. "
+            "Do not change scene, shape, or branding."
+        )
+    multi = ""
+    if filenames and len([name for name in filenames if name]) > 1:
+        multi = (
+            " Multiple reference images show the same physical product from different angles. "
+            "Lock identity to every reference image. Do not blend them into a new design."
+        )
+    return (
+        f"{identity} {environment} "
+        f"Raw realistic commercial product video, natural practical lighting, crisp optical focus, honest material textures, "
+        f"real physical surface reflections. "
+        f"Image-to-video of {en_name}. {camera}{multi} "
+        f"One continuous same-scene progression, no hard cuts between unrelated locations. "
+        f"Phase 1 [{_mode_c_clock(start)}-{_mode_c_clock(hook_end)}, The Hook]: {phase_1} "
+        f"Phase 2 [{_mode_c_clock(hook_end)}-{_mode_c_clock(demo_end)}, The Feature Demo]: {phase_2} "
+        f"Phase 3 [{_mode_c_clock(demo_end)}-{_mode_c_clock(end)}, The Brand Packshot]: {phase_3} "
+        f"{physics} {anti} "
+        f"The product remains visible for the entire shot. {aspect_txt}. "
+        f"Target runtime {seconds}s. Segment {segment_index + 1} of {segment_count}."
+    )
 
 
 def _blackbox_variant_directives(
@@ -1562,42 +1669,28 @@ def _blackbox_variant_directives(
     aspect: str,
     n_variants: int,
     model_label: str = "",
+    filenames=None,
 ) -> list:
-    """后台静默组装多镜头时序指令；返回值仅供 API 调度，禁止回传前端展示。"""
-    en_name = _product_en_token(product_name)
+    """后台静默组装同场景成片指令；返回值仅供 API 调度，禁止回传前端展示。"""
+    del model_label
     seconds = clamp_mode_c_duration(duration)
-    n_shots = shot_count_for_duration(seconds)
-    profile = resolve_mode_c_model(model_label)
-    dialect = profile.get("dialect") or ""
-    model_id = profile.get("id") or "kling-v2-6"
-    optical = (
-        "Shot on Arri Alexa LF, 35mm anamorphic lens, T1.8 shallow depth of field, "
-        "Kodak Vision3 250D color science, subtle organic film grain, volumetric lighting"
-    )
-    aspect_txt = "9:16 vertical TikTok/Reels framing" if "9:16" in aspect else "16:9 horizontal YouTube/DTC framing"
-    packs = [
-        (
-            "A",
-            f"Image-to-video of {en_name}. Variant A master: {n_shots}-shot commercial timeline, "
-            f"extreme macro push-in language with seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
-            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'A')}",
-        ),
-        (
-            "B",
-            f"Image-to-video of {en_name}. Variant B master: {n_shots}-shot commercial timeline, "
-            f"orbital camera move with traveling rim light and seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
-            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'B')}",
-        ),
-        (
-            "C",
-            f"Image-to-video of {en_name}. Variant C master: {n_shots}-shot commercial timeline, "
-            f"native lifestyle interaction with seamless multi-shot concatenation. {optical}. "
-            f"{aspect_txt}. Target runtime {seconds}s. Dispatch model {model_id}. {dialect}. "
-            f"Timeline: {_compile_hidden_shot_timeline(seconds, 'C')}",
-        ),
-    ]
+    segments = mode_c_segment_seconds(seconds)
+    packs = []
+    for code in ("A", "B", "C"):
+        prompts = [
+            _compile_mode_c_directive(
+                product_name,
+                seconds,
+                aspect,
+                code,
+                segment_index=idx,
+                segment_count=len(segments),
+                segment_seconds=seg_seconds,
+                filenames=filenames,
+            )
+            for idx, seg_seconds in enumerate(segments)
+        ]
+        packs.append((code, prompts))
     return packs[: max(2, min(3, int(n_variants)))]
 
 
@@ -1744,6 +1837,60 @@ def _public_browser_video_url(url: str) -> str:
         return ""
 
 
+def _mode_c_model_image_limit(model_id: str) -> int:
+    model = (model_id or "").lower()
+    if "minimax" in model or "hailuo" in model or model.startswith("h3") or "-h3" in model:
+        return 5
+    if "wan3" in model or "wan-3" in model or "wan 3" in model:
+        return 8
+    return MODE_C_MAX_REFERENCE_IMAGES
+
+
+def _prepare_reference_bytes(image_bytes: bytes, mime: str) -> tuple:
+    raw = image_bytes or b""
+    if not raw:
+        return raw, mime or "image/png"
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img.load()
+        max_side = max(img.size)
+        if max_side <= 1600 and len(raw) <= 1_200_000 and (mime or "").startswith("image/"):
+            return raw, mime
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        elif img.mode == "L":
+            img = img.convert("RGB")
+        if max_side > 1600:
+            scale = 1600 / float(max_side)
+            img = img.resize(
+                (max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=88, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return raw, mime or "image/png"
+
+
+def _reference_data_urls(reference_images, limit: int = 0) -> list:
+    cap = int(limit or MODE_C_MAX_REFERENCE_IMAGES)
+    urls = []
+    for item in reference_images or []:
+        if isinstance(item, dict):
+            raw = item.get("bytes") or b""
+            mime = item.get("mime") or _guess_mime(item.get("filename") or "")
+        else:
+            raw = item or b""
+            mime = "image/png"
+        if raw:
+            prepared, prepared_mime = _prepare_reference_bytes(raw, mime)
+            urls.append(_image_to_data_url(prepared, prepared_mime))
+        if len(urls) >= cap:
+            break
+    return urls
+
+
 def _submit_i2v_job(
     endpoint: str,
     api_key: str,
@@ -1753,11 +1900,16 @@ def _submit_i2v_job(
     directive: str,
     duration: int,
     aspect: str,
+    reference_images=None,
 ) -> dict:
     headers = _aicost_headers(api_key)
     profile = model_profile if isinstance(model_profile, dict) else resolve_mode_c_model(str(model_profile or ""))
     model_id = _clean_gateway_input(profile.get("id") or "seedance2.5")
-    image_data_url = _image_to_data_url(image_bytes, mime)
+    image_limit = _mode_c_model_image_limit(model_id)
+    image_data_urls = _reference_data_urls(reference_images, limit=image_limit)
+    if not image_data_urls:
+        prepared, prepared_mime = _prepare_reference_bytes(image_bytes, mime)
+        image_data_urls = [_image_to_data_url(prepared, prepared_mime)]
     model_lower = model_id.lower()
     payload = {
         "model": model_id,
@@ -1767,9 +1919,9 @@ def _submit_i2v_job(
         "resolution": _aicost_resolution(model_id),
     }
     if "minimax" in model_lower or "hailuo" in model_lower or model_lower.startswith("h3") or "-h3" in model_lower:
-        payload["reference_images"] = [image_data_url]
+        payload["reference_images"] = image_data_urls
     else:
-        payload["images"] = [image_data_url]
+        payload["images"] = image_data_urls
     base = normalize_aicost_base(endpoint) or _clean_gateway_input(endpoint).rstrip("/")
     url = f"{base.rstrip('/')}/videos"
     logs = []
@@ -1946,17 +2098,52 @@ def _fit_cover(img: Image.Image, width: int, height: int) -> Image.Image:
     return src.crop((left, top, left + width, top + height))
 
 
+def _concat_mp4_clips(clips: list) -> bytes:
+    if not clips:
+        raise RuntimeError("no clips to concatenate")
+    if len(clips) == 1:
+        return clips[0]
+    import imageio_ffmpeg
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    tmp = tempfile.mkdtemp(prefix="mode_c_concat_")
+    try:
+        paths = []
+        for idx, data in enumerate(clips):
+            path = os.path.join(tmp, f"seg_{idx}.mp4")
+            with open(path, "wb") as fh:
+                fh.write(data)
+            paths.append(path)
+        list_path = os.path.join(tmp, "concat.txt")
+        with open(list_path, "w", encoding="utf-8") as fh:
+            for path in paths:
+                fh.write("file '" + path.replace("\\", "/") + "'\n")
+        out_path = os.path.join(tmp, "out.mp4")
+        copy_cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path, "-c", "copy", out_path]
+        copied = subprocess.run(copy_cmd, capture_output=True)
+        if copied.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 32:
+            encode_cmd = [
+                ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", out_path,
+            ]
+            encoded = subprocess.run(encode_cmd, capture_output=True)
+            if encoded.returncode != 0 or not os.path.isfile(out_path):
+                raise RuntimeError("failed to concatenate mode C segments")
+        with open(out_path, "rb") as fh:
+            return fh.read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _sandbox_fps(duration: int) -> int:
     seconds = clamp_mode_c_duration(duration)
     if seconds <= 30:
         return 8
-    if seconds <= 60:
-        return 6
-    return 4
+    return 6
 
 
 def render_sandbox_variant_mp4(image_bytes: bytes, variant_code: str, duration: int, aspect: str) -> bytes:
-    """沙盒演示：基于上传产品图按多镜头时序拼接差异化运镜样片（不展示编译指令）。"""
+    """沙盒演示：基于上传产品图做同场景连续运镜样片（不展示编译指令）。"""
     import numpy as np
 
     src = Image.open(io.BytesIO(image_bytes)).convert("RGB")
@@ -1965,28 +2152,25 @@ def render_sandbox_variant_mp4(image_bytes: bytes, variant_code: str, duration: 
     else:
         out_w, out_h = 960, 544
     seconds = clamp_mode_c_duration(duration)
-    n_shots = shot_count_for_duration(seconds)
     fps = _sandbox_fps(seconds)
     n_frames = max(fps * seconds, fps * 3)
     frames = []
     for i in range(n_frames):
         t = i / max(n_frames - 1, 1)
-        shot_idx = min(n_shots - 1, int(t * n_shots))
-        local_t = (t * n_shots) - shot_idx
         if variant_code == "A":
-            zoom = 1.00 + 0.10 * shot_idx / max(n_shots - 1, 1) + 0.18 * local_t
-            pan_x, pan_y = 0.50, 0.48 - 0.04 * local_t
-            bright = 1.00 + 0.06 * local_t
+            zoom = 1.00 + 0.16 * t
+            pan_x, pan_y = 0.50, 0.50 - 0.03 * t
+            bright = 1.00 + 0.04 * t
         elif variant_code == "B":
-            zoom = 1.10 + 0.05 * abs(0.5 - local_t)
-            pan_x = 0.36 + 0.28 * ((shot_idx % 2) * 0.35 + local_t * 0.65)
+            zoom = 1.08 + 0.04 * abs(0.5 - t)
+            pan_x = 0.42 + 0.16 * t
             pan_y = 0.50
-            bright = 0.96 + 0.10 * abs(0.5 - local_t) * 2
+            bright = 0.98 + 0.04 * abs(0.5 - t)
         else:
-            zoom = 1.04 + 0.08 * local_t
-            pan_x = 0.48 + 0.08 * local_t + 0.03 * (shot_idx % 3)
-            pan_y = 0.54 - 0.08 * local_t
-            bright = 1.02
+            zoom = 1.03 + 0.03 * t
+            pan_x = 0.50
+            pan_y = 0.50
+            bright = 1.00 + 0.03 * t
         canvas_w = int(out_w * zoom)
         canvas_h = int(out_h * zoom)
         covered = _fit_cover(src, canvas_w, canvas_h)
@@ -2050,49 +2234,82 @@ def run_mode_c_pipeline(
     api_key: str,
     model_label: str,
     progress_cb=None,
+    reference_images=None,
 ) -> dict:
     duration = clamp_mode_c_duration(duration)
     shot_count = shot_count_for_duration(duration)
     model_profile = resolve_mode_c_model(model_label)
+    refs = []
+    for item in reference_images or []:
+        if isinstance(item, dict) and item.get("bytes"):
+            refs.append(
+                {
+                    "bytes": item.get("bytes"),
+                    "filename": item.get("filename") or filename,
+                    "mime": item.get("mime") or _guess_mime(item.get("filename") or filename),
+                }
+            )
+        if len(refs) >= MODE_C_MAX_REFERENCE_IMAGES:
+            break
+    if not refs:
+        refs = [{"bytes": image_bytes, "filename": filename, "mime": _guess_mime(filename)}]
+    image_bytes = refs[0]["bytes"]
+    filename = refs[0]["filename"] or filename
+    mime = refs[0]["mime"] or _guess_mime(filename)
+    filenames = [item.get("filename") or "" for item in refs]
     directives = _blackbox_variant_directives(
-        product_name, duration, aspect, n_variants, model_label=model_profile.get("label") or model_label
+        product_name,
+        duration,
+        aspect,
+        n_variants,
+        model_label=model_profile.get("label") or model_label,
+        filenames=filenames,
     )
-    mime = _guess_mime(filename)
+    segment_seconds = mode_c_segment_seconds(duration)
     use_live = bool(_clean_gateway_input(endpoint) and _clean_gateway_input(api_key))
     results = []
     live_ok = 0
 
     def _one(item):
-        code, directive = item
+        code, prompts = item
         label = dict(MODE_C_VARIANTS)[code]
         if use_live:
             logs = []
             try:
-                job = _submit_i2v_job(
-                    _clean_gateway_input(endpoint),
-                    _clean_gateway_input(api_key),
-                    model_profile,
-                    image_bytes,
-                    mime,
-                    directive,
-                    duration,
-                    aspect,
-                )
-                logs.extend(job.get("logs") or [])
-                video_url = job.get("video_url") or ""
-                if job.get("status") == "queued":
-                    polled = _poll_i2v_job(job, timeout_s=900, interval_s=3.0)
-                    video_bytes = polled["video_bytes"]
-                    video_url = polled.get("video_url") or video_url
-                    logs = polled.get("logs") or logs
-                else:
-                    video_bytes = job["video_bytes"]
+                clips = []
+                video_url = ""
+                for seg_idx, directive in enumerate(prompts):
+                    job = _submit_i2v_job(
+                        _clean_gateway_input(endpoint),
+                        _clean_gateway_input(api_key),
+                        model_profile,
+                        image_bytes,
+                        mime,
+                        directive,
+                        segment_seconds[seg_idx],
+                        aspect,
+                        reference_images=refs,
+                    )
+                    logs.extend(job.get("logs") or [])
+                    segment_url = job.get("video_url") or ""
+                    if job.get("status") == "queued":
+                        polled = _poll_i2v_job(job, timeout_s=900, interval_s=3.0)
+                        clip_bytes = polled["video_bytes"]
+                        segment_url = polled.get("video_url") or segment_url
+                        logs = polled.get("logs") or logs
+                    else:
+                        clip_bytes = job["video_bytes"]
+                    clips.append(clip_bytes)
+                    if len(prompts) == 1:
+                        video_url = segment_url
+                video_bytes = _concat_mp4_clips(clips)
+                public_url = _public_browser_video_url(video_url) if len(clips) == 1 else ""
                 return {
                     "code": code,
                     "label": label,
                     "video_bytes": video_bytes,
                     "video_url": video_url,
-                    "public_url": _public_browser_video_url(video_url),
+                    "public_url": public_url,
                     "mime": "video/mp4",
                     "source": "live",
                     "logs": logs,
@@ -2211,27 +2428,21 @@ def _sync_mode_c_model_id_from_select():
 
 def _sync_mode_c_duration_from_preset():
     preset = st.session_state.get("mode_c_duration_preset", MODE_C_DURATION_PRESETS[0])
-    st.session_state.mode_c_duration_slider = MODE_C_PRESET_SECONDS.get(preset, 15)
-
-
-def _sync_mode_c_preset_from_slider():
-    seconds = clamp_mode_c_duration(st.session_state.get("mode_c_duration_slider", 15))
-    for label, preset_seconds in MODE_C_PRESET_SECONDS.items():
-        if preset_seconds == seconds:
-            st.session_state.mode_c_duration_preset = label
-            return
+    st.session_state.mode_c_duration_seconds = MODE_C_PRESET_SECONDS.get(preset, 15)
 
 
 def render_mode_c_ui():
     st.markdown("#### ✨ 模式 C · 多模态黑盒全自动成片流水线")
     st.caption(
-        "Blackbox Auto-Video Agent · 全矩阵 18 个独立商用视频版本 · 15 秒至 2 分钟多镜头时序调度 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
+        "Blackbox Auto-Video Agent · 全矩阵 18 个独立商用视频版本 · 15 / 30 / 60 秒同场景成片 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
     )
 
-    if "mode_c_duration_slider" not in st.session_state:
-        st.session_state.mode_c_duration_slider = 15
-    if "mode_c_duration_preset" not in st.session_state:
+    if st.session_state.get("mode_c_duration_preset") not in MODE_C_DURATION_PRESETS:
         st.session_state.mode_c_duration_preset = MODE_C_DURATION_PRESETS[0]
+    if "mode_c_duration_seconds" not in st.session_state:
+        st.session_state.mode_c_duration_seconds = MODE_C_PRESET_SECONDS.get(
+            st.session_state.mode_c_duration_preset, 15
+        )
     if "mode_c_demo_asset" not in st.session_state:
         st.session_state.mode_c_demo_asset = MODE_C_DEMO_NONE
     if "mode_c_product_name" not in st.session_state:
@@ -2343,30 +2554,58 @@ def render_mode_c_ui():
 
     left, right = st.columns([1, 1.15])
     with left:
-        uploaded = st.file_uploader(
+        uploaded_files = st.file_uploader(
             "核心产品图片上传",
             type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
             key="mode_c_uploader",
+            help=f"可同时上传 1 到 {MODE_C_MAX_REFERENCE_IMAGES} 张同一实物的多角度真实照片。建议正面、侧面、背面、按键特写和吸盘图。",
         )
-        if uploaded is not None:
-            active_image_bytes = uploaded.getvalue()
-            active_filename = uploaded.name
-            preview_caption = "产品实拍 / 渲染图预览"
+        uploaded_list = list(uploaded_files or [])
+        if len(uploaded_list) > MODE_C_MAX_REFERENCE_IMAGES:
+            st.warning(
+                f"最多使用前 {MODE_C_MAX_REFERENCE_IMAGES} 张同一实物照片。 / Only the first {MODE_C_MAX_REFERENCE_IMAGES} photos of the same product are used."
+            )
+            uploaded_list = uploaded_list[:MODE_C_MAX_REFERENCE_IMAGES]
+        active_refs = []
+        if uploaded_list:
+            for item in uploaded_list:
+                active_refs.append(
+                    {
+                        "bytes": item.getvalue(),
+                        "filename": item.name,
+                        "mime": _guess_mime(item.name),
+                    }
+                )
+            preview_caption = "产品实拍 / 多角度参考图预览"
         elif demo_pack:
-            active_image_bytes = demo_pack["bytes"]
-            active_filename = demo_pack["filename"]
+            active_refs.append(
+                {
+                    "bytes": demo_pack["bytes"],
+                    "filename": demo_pack["filename"],
+                    "mime": _guess_mime(demo_pack["filename"]),
+                }
+            )
             preview_caption = "已载入企业级 4K 商业测试资产"
         else:
-            active_image_bytes = None
-            active_filename = ""
             preview_caption = ""
 
-        if active_image_bytes:
+        if active_refs:
             st.markdown('<div class="product-preview-card">', unsafe_allow_html=True)
-            st.image(active_image_bytes, caption=preview_caption, use_container_width=True)
+            for row_start in range(0, len(active_refs), 4):
+                row = active_refs[row_start : row_start + 4]
+                preview_cols = st.columns(len(row))
+                for col, item in zip(preview_cols, row):
+                    with col:
+                        st.image(item["bytes"], caption=preview_caption, use_container_width=True)
             st.markdown("</div>", unsafe_allow_html=True)
+            st.caption(
+                f"已选用 {len(active_refs)} 张参考图，最多 {MODE_C_MAX_REFERENCE_IMAGES} 张。多张图必须是同一件实物。 / {len(active_refs)} reference photo(s) selected. Same product only."
+            )
         else:
-            st.info("请上传 PNG / JPG / WEBP 产品图，或上方一键载入 4K 商业测试资产。系统将在后台完成光学特征封装。")
+            st.info(
+                f"请上传 1 到 {MODE_C_MAX_REFERENCE_IMAGES} 张同一实物的 PNG / JPG / WEBP 产品图，或上方一键载入 4K 商业测试资产。建议上传正面、侧面、背面、按键特写和吸盘图。"
+            )
 
     with right:
         product_name = st.text_input(
@@ -2378,14 +2617,6 @@ def render_mode_c_ui():
             MODE_C_DURATION_PRESETS,
             key="mode_c_duration_preset",
             on_change=_sync_mode_c_duration_from_preset,
-        )
-        st.slider(
-            "自由时长微调（15 秒 – 120 秒，步长 15 秒）",
-            min_value=15,
-            max_value=120,
-            step=15,
-            key="mode_c_duration_slider",
-            on_change=_sync_mode_c_preset_from_slider,
         )
         aspect = st.radio(
             "画幅比例",
@@ -2401,11 +2632,16 @@ def render_mode_c_ui():
             key="mode_c_variants",
         )
 
-    duration = clamp_mode_c_duration(st.session_state.mode_c_duration_slider)
-    shot_count = shot_count_for_duration(duration)
+    duration = clamp_mode_c_duration(
+        MODE_C_PRESET_SECONDS.get(st.session_state.mode_c_duration_preset, 15)
+    )
     n_variants = 2 if variant_label.startswith("生成 2") else 3
+    if duration > 30:
+        timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
+    else:
+        timeline_text = f"当前 {duration} 秒将在参考图同一场景内按开场、功能、收束三段推进，产品始终留在画面里"
     st.markdown(
-        f'<div class="timeline-engine-card">⚡ 工业时序调度引擎状态：当前时长将自动在后台编译生成 <strong>{shot_count}</strong> 组连续运镜分镜并分发至算力集群并发渲染</div>',
+        f'<div class="timeline-engine-card">⚡ 工业时序调度引擎状态：{timeline_text}</div>',
         unsafe_allow_html=True,
     )
 
@@ -2417,7 +2653,7 @@ def render_mode_c_ui():
     )
 
     if launch:
-        if not active_image_bytes:
+        if not active_refs:
             st.error("请先上传产品图片，或一键载入 4K 商业测试资产后再启动成片流水线。")
         elif not product_name.strip():
             st.error("请填写产品名称与型号。")
@@ -2440,14 +2676,14 @@ def render_mode_c_ui():
                 bar.progress(min(99, int(40 + ratio * 55) if not live_ready else int(ratio * 95)))
 
             spinner_text = (
-                "正在生成，请稍候。单条最多等待 15 分钟。 / Generating, please wait. Up to 15 minutes per video."
+                "正在生成，请稍候。单段最多等待 15 分钟。 / Generating, please wait. Up to 15 minutes per segment."
                 if live_ready
                 else "正在生成演示样片。 / Preparing demo preview."
             )
             with st.spinner(spinner_text):
                 pack = run_mode_c_pipeline(
-                    image_bytes=active_image_bytes,
-                    filename=active_filename,
+                    image_bytes=active_refs[0]["bytes"],
+                    filename=active_refs[0]["filename"],
                     product_name=product_name.strip(),
                     duration=duration,
                     aspect=aspect,
@@ -2456,6 +2692,7 @@ def render_mode_c_ui():
                     api_key=_clean_gateway_input(api_key),
                     model_label=api_model,
                     progress_cb=_cb,
+                    reference_images=active_refs,
                 )
             if pack.get("gateway_logs"):
                 for event in pack["gateway_logs"]:
