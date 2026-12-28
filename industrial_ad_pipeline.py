@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -238,8 +239,135 @@ def synthesize_bed_wav(path: Path, duration: float = 15.0, rate: int = AUDIO_RAT
     return path
 
 
+def _run_coro(coro):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    result = {}
+
+    def _worker():
+        result["value"] = asyncio.run(coro)
+
+    import threading
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    thread.join()
+    return result.get("value")
+
+
+def _windows_tts_wav(text: str, wav_path: Path) -> None:
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$speak = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$speak.Rate = -1; "
+        "$voices = $speak.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo }; "
+        "$english = $voices | Where-Object { $_.Culture.Name -like 'en*' } | Select-Object -First 1; "
+        "if ($english) { $speak.SelectVoice($english.Name) }; "
+        f"$speak.SetOutputToWaveFile('{str(wav_path).replace(chr(39), chr(39)+chr(39))}'); "
+        "$speak.Speak([Console]::In.ReadToEnd()); "
+        "$speak.Dispose();"
+    )
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", script],
+        input=text,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if completed.returncode != 0 or not wav_path.is_file() or wav_path.stat().st_size < 64:
+        detail = (completed.stderr or completed.stdout or "Windows TTS failed").strip()
+        raise RuntimeError(detail[-400:])
+
+
+def synthesize_voiceover_wav(text: str, output_dir: Path, ffmpeg: str) -> Path:
+    """把英文讲解合成 wav。优先 edge-tts，本机失败时回退 Windows 语音。"""
+    spoken = " ".join((text or "").split())
+    if not spoken:
+        raise RuntimeError("产品讲解文案是空的")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    mp3_path = output_dir / "voiceover.mp3"
+    wav_path = output_dir / "voiceover.wav"
+    edge_error = ""
+    try:
+        import edge_tts
+
+        async def _save():
+            communicate = edge_tts.Communicate(spoken, "en-US-GuyNeural")
+            await communicate.save(str(mp3_path))
+
+        _run_coro(_save())
+        if not mp3_path.is_file() or mp3_path.stat().st_size < 64:
+            raise RuntimeError("edge-tts 没有写出音频")
+        _run_ffmpeg(
+            ffmpeg,
+            ["-i", str(mp3_path), "-ac", "1", "-ar", str(AUDIO_RATE), str(wav_path)],
+        )
+        _log(f"[voice] edge-tts 已合成讲解 -> {wav_path}")
+        return wav_path
+    except Exception as exc:
+        edge_error = f"{type(exc).__name__}: {exc}"
+        _log(f"[voice] edge-tts 不可用，改用本机语音: {edge_error}")
+
+    raw_wav = output_dir / "voiceover_sapi.wav"
+    _windows_tts_wav(spoken, raw_wav)
+    _run_ffmpeg(
+        ffmpeg,
+        ["-i", str(raw_wav), "-ac", "1", "-ar", str(AUDIO_RATE), str(wav_path)],
+    )
+    _log(f"[voice] 本机语音已合成讲解 -> {wav_path}")
+    return wav_path
+
+
+def mix_voiceover_into_timeline(mix_wav: Path, voice_wav: Path, output_wav: Path, film_seconds: float) -> Path:
+    """讲解从 0.45 秒进入。讲解期间压低底噪和提示音，最后仍把峰值锁在 -16 dB。"""
+    bed, rate = _read_wav(mix_wav)
+    voice, voice_rate = _read_wav(voice_wav)
+    if voice_rate != rate:
+        raise RuntimeError("讲解采样率与时间线不一致")
+    total = int(round(film_seconds * rate))
+    if len(bed) < total:
+        bed = bed + [0.0] * (total - len(bed))
+    start = int(round(0.45 * rate))
+    max_voice = max(1, total - start - int(0.25 * rate))
+    if len(voice) > max_voice:
+        # 讲解略长时做均匀抽点，避免说到成片外面。
+        step = len(voice) / float(max_voice)
+        voice = [voice[min(len(voice) - 1, int(i * step))] for i in range(max_voice)]
+    voice_peak, _rms, _idx = _peak_and_rms(voice)
+    if voice_peak > 1e-9:
+        voice = [sample * (_db_to_amp(-16.5) / voice_peak) for sample in voice]
+
+    mixed = list(bed[:total])
+    fade = max(1, int(0.08 * rate))
+    voice_end = min(total, start + len(voice))
+    for index in range(total):
+        if start <= index < voice_end:
+            edge = min(index - start, voice_end - 1 - index, fade)
+            duck = 0.22 + 0.78 * (1.0 - edge / float(fade)) if edge < fade else 0.22
+            mixed[index] *= duck
+    for offset, sample in enumerate(voice):
+        dest = start + offset
+        if dest < total:
+            mixed[dest] += sample
+
+    peak, _rms, _idx = _peak_and_rms(mixed)
+    if peak > 1e-9:
+        scale = _db_to_amp(TARGET_PEAK_DB) / peak
+        mixed = [sample * scale for sample in mixed]
+    _write_wav(output_wav, mixed, rate)
+    peak, rms, peak_index = _peak_and_rms(mixed)
+    _log(
+        "[voice] 讲解已压入时间线: "
+        f"start=0.450s, voice={len(voice) / float(rate):.2f}s, "
+        f"peak={_amp_to_db(peak):.2f} dB @ {peak_index / float(rate):.3f}s, rms={_amp_to_db(rms):.2f} dB"
+    )
+    return output_wav
+
+
 def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = None) -> TimelineAudioSpec:
-    """生成 snap.wav、chime.wav、底噪，并混合成 15 秒时间线。峰值锁在 -16 dB。"""
+    """生成 snap.wav、chime.wav、底噪，并混合成时间线。峰值锁在 -16 dB。"""
     spec = spec or TimelineAudioSpec()
     output_dir.mkdir(parents=True, exist_ok=True)
     snap_path = Path(spec.snap_wav) if spec.snap_wav else output_dir / "snap.wav"
@@ -328,11 +456,90 @@ def _blend(a: Image.Image, b: Image.Image, alpha: float) -> Image.Image:
     return Image.blend(a.convert("RGB"), b.convert("RGB"), alpha)
 
 
+def normalize_charger_duration(duration: int) -> int:
+    try:
+        seconds = int(duration or 15)
+    except (TypeError, ValueError):
+        seconds = 15
+    if seconds <= 15:
+        return 15
+    if seconds <= 30:
+        return 30
+    return 60
+
+
+def charger_audio_marks(duration: int) -> tuple:
+    scale = normalize_charger_duration(duration) / 15.0
+    snap_at = 3.8 * scale
+    chime_at = 4.3 * scale
+    return snap_at, chime_at
+
+
+def default_charger_voiceover(product_name: str, duration: int, variant: str = "A") -> str:
+    """按成片时长生成可朗读的英文产品讲解。客户页可以改这段文案。"""
+    seconds = normalize_charger_duration(duration)
+    name = (product_name or "").strip()
+    if "/" in name:
+        tail = name.split("/")[-1].strip()
+        if tail:
+            name = tail
+    if not name:
+        name = "foldable magnetic charging stand"
+    variant = (variant or "A").upper()
+    if seconds <= 15:
+        lines = {
+            "A": f"Meet the {name}. It holds your phone upright and charges it on the desk, with no cable in the way.",
+            "B": f"Bring the phone to the {name}. The magnetic pad seats it flush, and wireless charging starts.",
+            "C": f"The {name} folds flat for travel, then opens to hold and charge your phone.",
+        }
+    elif seconds <= 30:
+        lines = {
+            "A": (
+                f"This is the {name}. Set your phone on the stand and it stays upright for calls, video, and charging. "
+                "The magnetic pad holds the phone in place, so the desk stays clear of cables."
+            ),
+            "B": (
+                f"Watch the {name} take the phone. A small gap closes, the magnetic pad seats the phone flush, "
+                "and wireless charging begins without plugging in a cable."
+            ),
+            "C": (
+                f"The {name} is built to fold. Close it for a bag, open it on the desk, "
+                "and keep the phone held and charging in one compact stand."
+            ),
+        }
+    else:
+        lines = {
+            "A": (
+                f"This is the {name}, a foldable magnetic charging stand for the desk and for travel. "
+                "The phone stays upright, the base stays planted, and charging starts without a loose cable. "
+                "Use it for video calls, bedside charging, or a clean workstation."
+            ),
+            "B": (
+                f"Here is how the {name} charges. The phone approaches the magnetic pad, the gap closes, "
+                "and the phone seats flush. Wireless charging starts, and the pad itself stays dark metal. "
+                "No cable hunt, and no extra dock beside the laptop."
+            ),
+            "C": (
+                f"The {name} folds down when you pack, then opens into a stable stand. "
+                "The hinge holds the angle, the base keeps the phone steady, and the magnetic pad keeps charging simple. "
+                "One stand covers the desk, the trip, and the nightstand."
+            ),
+        }
+    return lines.get(variant, lines["A"])
+
+
 def charger_three_shot_timeline(
     primary_image_path: str,
     side_gap_image_path: Optional[str] = None,
+    duration: int = 15,
+    variant: str = "A",
 ) -> List[ShotSpec]:
-    """无线充标准 15 秒三分镜模板。"""
+    """无线充三分镜模板。15/30/60 秒按同一比例拉开。"""
+    seconds = normalize_charger_duration(duration)
+    scale = seconds / 15.0
+    shot1 = 3.5 * scale
+    shot2 = 5.0 * scale
+    shot3 = seconds - shot1 - shot2
     primary = str(Path(primary_image_path).resolve())
     side = str(Path(side_gap_image_path).resolve()) if side_gap_image_path else ""
     shot2_refs = [side, primary] if side else [primary]
@@ -341,28 +548,34 @@ def charger_three_shot_timeline(
         if side
         else "Only the front reference is available. Keep the stand identity locked to that image. "
     )
+    variant = (variant or "A").upper()
+    camera = {
+        "A": "Variant A camera: slow front push-in, then a clear side view of the magnetic seat, then a centered hold.",
+        "B": "Variant B camera: slightly wider front opening, slower side macro on the pad, then a stable product hold.",
+        "C": "Variant C camera: closer opening on the upright stand, side thickness after the seat, then a calm centered finish.",
+    }.get(variant, "Variant camera: keep the full charging stand readable.")
     shots = [
         ShotSpec(
             index=1,
             name="opening_hook",
-            duration=3.5,
+            duration=shot1,
             start=0.0,
-            end=3.5,
+            end=shot1,
             camera="slow front push-in, full stand and base readable",
             reference_images=[primary],
             prompt=(
                 "Silent commercial product shot. Open on the front of the exact foldable charging stand from the reference image. "
                 "The phone is already seated. Slow push-in shows the complete stand, the base, and the tabletop texture. "
                 "Lock stand geometry, hinge, and base. No hands, no extra text, no scene change. "
-                "Do not crop down to a phone edge. Vertical 9:16."
+                f"Do not crop down to a phone edge. {camera} Vertical 9:16."
             ),
         ),
         ShotSpec(
             index=2,
             name="magnetic_close",
-            duration=5.0,
-            start=3.5,
-            end=8.5,
+            duration=shot2,
+            start=shot1,
+            end=shot1 + shot2,
             camera="three-quarter side macro, gap then magnetic seat",
             reference_images=shot2_refs,
             prompt=(
@@ -371,22 +584,22 @@ def charger_three_shot_timeline(
                 + "Start with a small visible gap between the phone and the magnetic pad. "
                 "The magnet then pulls the phone straight in until the back seats flush on the pad. "
                 "The pad stays dark metal for the entire shot. No halo, no white ring, no glow, no lightning icon. "
-                "No hard cut. Keep the stand base readable. No hands. Vertical 9:16."
+                f"No hard cut. Keep the stand base readable. No hands. {camera} Vertical 9:16."
             ),
         ),
         ShotSpec(
             index=3,
             name="structure_packshot",
-            duration=6.5,
-            start=8.5,
-            end=15.0,
+            duration=shot3,
+            start=shot1 + shot2,
+            end=float(seconds),
             camera="lateral move across the damping hinge, then pull back to centered hold",
             reference_images=[primary] + ([side] if side else []),
             prompt=(
                 "Silent commercial product shot. Move laterally across the damping metal fold hinge and the portable thickness "
                 "of the same charging stand. Then pull back smoothly. The phone stays seated. "
                 "The phone screen shows a subtle charging state. End on a centered hold of the complete stand and base. "
-                "The charging pad stays dark metal. No halo, no white ring, no lightning icon. No hands. Vertical 9:16."
+                f"The charging pad stays dark metal. No halo, no white ring, no lightning icon. No hands. {camera} Vertical 9:16."
             ),
         ),
     ]
@@ -594,8 +807,9 @@ def _simulate_shot(shot: ShotSpec, output_path: Path, ffmpeg: str) -> Path:
             if shot.index == 1:
                 frame = _zoom_crop(primary, 1.0 + 0.08 * progress, FRAME_W, FRAME_H)
             elif shot.index == 2:
-                # 分镜从 3.5s 开始，3.8s 贴平，对应本镜第 0.3 秒。
-                seat_frame = int(round((SNAP_AT - shot.start) * FPS))
+                # 贴平发生在本镜开始后不久，15 秒片对应 0.3 秒，更长成片按比例后移。
+                seat_offset = 0.3 * (float(shot.duration) / 5.0)
+                seat_frame = int(round(seat_offset * FPS))
                 start_frame = _zoom_crop(side, 1.06, FRAME_W, FRAME_H)
                 end_frame = _zoom_crop(primary, 1.04, FRAME_W, FRAME_H)
                 if index <= max(1, seat_frame - 2):
@@ -789,6 +1003,10 @@ def run_industrial_charging_station_pipeline(
     simulate: Optional[bool] = None,
     endpoint: str = DEFAULT_ENDPOINT,
     model_id: str = DEFAULT_MODEL_ID,
+    duration: int = 15,
+    variant: str = "A",
+    voiceover_text: str = "",
+    product_name: str = "",
 ) -> str:
     """模式 C 一键调用桥接：三分镜装配，输出 final_commercial_ad.mp4。"""
     primary = Path(primary_image_path)
@@ -810,8 +1028,16 @@ def run_industrial_charging_station_pipeline(
         raise RuntimeError("真实渲染需要 API Key")
 
     ffmpeg = detect_ffmpeg()
-    shots = charger_three_shot_timeline(str(primary), str(side) if side else None)
-    _log("[pipeline] 无线充 15 秒三分镜装配线启动")
+    duration = normalize_charger_duration(duration)
+    variant = (variant or "A").upper()
+    snap_at, chime_at = charger_audio_marks(duration)
+    shots = charger_three_shot_timeline(
+        str(primary),
+        str(side) if side else None,
+        duration=duration,
+        variant=variant,
+    )
+    _log(f"[pipeline] 无线充 {duration} 秒三分镜装配线启动，变体 {variant}")
     _log(f"[pipeline] 模式: {'本地模拟' if simulate else '接口渲染'}")
     _log(f"[pipeline] 正面图: {primary}")
     _log(f"[pipeline] 侧面间隙图: {side if side else '未提供，Shot 2 回退到正面图'}")
@@ -834,7 +1060,17 @@ def run_industrial_charging_station_pipeline(
     concat_path = out_dir / "assembled_silent.mp4"
     assembler.concat_shots([str(path) for path in silent_paths], str(concat_path))
 
-    audio_spec = build_timeline_audio(out_dir, TimelineAudioSpec())
+    audio_spec = build_timeline_audio(
+        out_dir,
+        TimelineAudioSpec(duration=float(duration), snap_at=snap_at, chime_at=chime_at),
+    )
+    spoken = (voiceover_text or "").strip()
+    if spoken:
+        voice_wav = synthesize_voiceover_wav(spoken, out_dir, ffmpeg)
+        voiced_mix = out_dir / "timeline_voice_mix.wav"
+        mix_voiceover_into_timeline(Path(audio_spec.mix_wav), voice_wav, voiced_mix, float(duration))
+        audio_spec.mix_wav = str(voiced_mix)
+        _log(f"[voice] 变体 {variant} 讲解: {spoken}")
     final_path = out_dir / FINAL_NAME
     assembler.mux_audio_track(str(concat_path), audio_spec, str(final_path))
 
@@ -843,9 +1079,13 @@ def run_industrial_charging_station_pipeline(
     report = {
         "final_path": str(final_path.resolve()),
         "simulate": simulate,
+        "duration": duration,
+        "variant": variant,
+        "voiceover": spoken,
+        "product_name": product_name,
         "shots": [asdict(shot) for shot in shots],
-        "snap_at": SNAP_AT,
-        "chime_at": CHIME_AT,
+        "snap_at": snap_at,
+        "chime_at": chime_at,
         "video_duration": video_duration,
         "audio": audio_metrics,
         "ffmpeg": ffmpeg,
@@ -862,6 +1102,10 @@ def run_mode_c_industrial_charger_pipeline(
     side_gap_image_path=None,
     api_key=None,
     output_dir="./output_industrial",
+    duration: int = 15,
+    variant: str = "A",
+    voiceover_text: str = "",
+    product_name: str = "",
 ) -> str:
     """给模式 C 后台调用的别名，客户页不展示分镜 Prompt。"""
     return run_industrial_charging_station_pipeline(
@@ -869,4 +1113,8 @@ def run_mode_c_industrial_charger_pipeline(
         side_gap_image_path=side_gap_image_path,
         api_key=api_key,
         output_dir=output_dir,
+        duration=duration,
+        variant=variant,
+        voiceover_text=voiceover_text,
+        product_name=product_name,
     )
