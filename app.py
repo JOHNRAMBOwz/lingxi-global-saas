@@ -1767,6 +1767,133 @@ def _compile_mode_c_charger_directive(
     )
 
 
+def run_mode_c_industrial_charger_pipeline(
+    primary_image_path,
+    side_gap_image_path=None,
+    api_key=None,
+    output_dir="./output_industrial",
+    endpoint=None,
+    model_id=None,
+    simulate=None,
+) -> str:
+    """模式 C 无线充一键装配入口。分镜 Prompt 只在后台使用，不回传客户页。"""
+    from industrial_ad_pipeline import run_industrial_charging_station_pipeline
+
+    kwargs = {
+        "side_gap_image_path": side_gap_image_path,
+        "api_key": api_key,
+        "output_dir": output_dir,
+        "simulate": simulate,
+    }
+    if endpoint:
+        kwargs["endpoint"] = endpoint
+    if model_id:
+        kwargs["model_id"] = model_id
+    return run_industrial_charging_station_pipeline(primary_image_path, **kwargs)
+
+
+def _mode_c_ref_suffix(filename: str, mime: str) -> str:
+    lower = (filename or "").lower()
+    for suffix in (".jpg", ".jpeg", ".png", ".webp"):
+        if lower.endswith(suffix):
+            return ".jpg" if suffix == ".jpeg" else suffix
+    if "png" in (mime or ""):
+        return ".png"
+    if "webp" in (mime or ""):
+        return ".webp"
+    return ".jpg"
+
+
+def _run_mode_c_charger_industrial_pack(
+    refs: list,
+    product_name: str,
+    aspect: str,
+    endpoint: str,
+    api_key: str,
+    model_label: str,
+    progress_cb=None,
+) -> dict:
+    """无线充客户成片改走三分镜装配线。页面只拿回成片，不展示分镜 Prompt。"""
+    model_profile = resolve_mode_c_model(model_label)
+    use_live = bool(_clean_gateway_input(endpoint) and _clean_gateway_input(api_key))
+    work = tempfile.mkdtemp(prefix="mode_c_industrial_")
+    logs = []
+    try:
+        primary = refs[0]
+        primary_path = os.path.join(work, "primary" + _mode_c_ref_suffix(primary.get("filename") or "", primary.get("mime") or ""))
+        with open(primary_path, "wb") as handle:
+            handle.write(primary.get("bytes") or b"")
+        side_path = None
+        if len(refs) > 1 and refs[1].get("bytes"):
+            side = refs[1]
+            side_path = os.path.join(work, "side_gap" + _mode_c_ref_suffix(side.get("filename") or "", side.get("mime") or ""))
+            with open(side_path, "wb") as handle:
+                handle.write(side.get("bytes") or b"")
+        if progress_cb:
+            progress_cb(0.08)
+        final_path = run_mode_c_industrial_charger_pipeline(
+            primary_path,
+            side_gap_image_path=side_path,
+            api_key=_clean_gateway_input(api_key) if use_live else None,
+            output_dir=os.path.join(work, "out"),
+            endpoint=_clean_gateway_input(endpoint) or MODE_C_DEFAULT_ENDPOINT,
+            model_id=model_profile.get("id") or "seedance-2.5",
+            simulate=not use_live,
+        )
+        with open(final_path, "rb") as handle:
+            video_bytes = handle.read()
+        if progress_cb:
+            progress_cb(1.0)
+        source = "live" if use_live else "sandbox"
+        result = {
+            "code": "A",
+            "label": "工业装配成片",
+            "video_bytes": video_bytes,
+            "video_url": "",
+            "public_url": "",
+            "mime": "video/mp4",
+            "source": source,
+            "logs": logs,
+        }
+        return {
+            "results": [result],
+            "sandbox": not use_live,
+            "live_ok": 1 if use_live else 0,
+            "product_name": product_name,
+            "duration": MODE_C_CHARGER_MVP_SECONDS,
+            "shot_count": 3,
+            "aspect": aspect,
+            "model": model_profile.get("label") or model_label,
+            "gateway_logs": logs,
+        }
+    except Exception as exc:
+        logs.append({"action": "INDUSTRIAL_PIPELINE", "error": f"{type(exc).__name__}: {exc}"})
+        if use_live:
+            return {
+                "results": [{
+                    "code": "A",
+                    "label": "工业装配成片",
+                    "video_bytes": b"",
+                    "video_url": "",
+                    "public_url": "",
+                    "mime": "video/mp4",
+                    "source": "sandbox-fallback",
+                    "logs": logs,
+                }],
+                "sandbox": True,
+                "live_ok": 0,
+                "product_name": product_name,
+                "duration": MODE_C_CHARGER_MVP_SECONDS,
+                "shot_count": 3,
+                "aspect": aspect,
+                "model": model_profile.get("label") or model_label,
+                "gateway_logs": logs,
+            }
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _blackbox_variant_directives(
     product_name: str,
     duration: int,
@@ -2375,6 +2502,16 @@ def run_mode_c_pipeline(
     filename = refs[0]["filename"] or filename
     mime = refs[0]["mime"] or _guess_mime(filename)
     filenames = [item.get("filename") or "" for item in refs]
+    if _mode_c_is_charger_reference(product_name, filenames):
+        return _run_mode_c_charger_industrial_pack(
+            refs,
+            product_name,
+            aspect,
+            endpoint,
+            api_key,
+            model_label,
+            progress_cb=progress_cb,
+        )
     directives = _blackbox_variant_directives(
         product_name,
         duration,
@@ -2956,7 +3093,7 @@ def render_mode_c_ui():
         duration = MODE_C_CHARGER_MVP_SECONDS
     n_variants = 2 if variant_label.startswith("生成 2") else 3
     if charger_mvp:
-        timeline_text = "当前无线充样片锁定 15 秒四拍：底座全貌、磁吸与充电动画、转轴侧面、桌面定格"
+        timeline_text = "当前无线充走 15 秒三分镜装配：正面开场、侧面磁吸合拢、转轴与定格。第二张参考图作为侧面间隙图"
     elif duration > 30:
         timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
     else:
