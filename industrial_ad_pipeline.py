@@ -1,0 +1,872 @@
+# -*- coding: utf-8 -*-
+"""工业级分镜头商业装配线。
+
+无线充 15 秒广告不再走单图一镜到底。流程是：
+双态参考图锁定每个分镜，分镜静音生成，FFmpeg 拼接，再按时间线写入机械吸附声、充电提示音和商务底噪。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence
+
+import requests
+from PIL import Image
+
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_OUTPUT_DIR = ROOT / "output_industrial"
+DEFAULT_ENDPOINT = "https://www.aicost.me/v1"
+DEFAULT_MODEL_ID = "seedance-2.5"
+FRAME_W = 720
+FRAME_H = 1280
+FPS = 24
+AUDIO_RATE = 48000
+TARGET_PEAK_DB = -16.0
+PEAK_DB_MIN = -18.0
+PEAK_DB_MAX = -14.0
+SNAP_AT = 3.8
+CHIME_AT = 4.3
+FINAL_NAME = "final_commercial_ad.mp4"
+
+
+@dataclass
+class ShotSpec:
+    """单个高精度分镜。"""
+
+    index: int
+    name: str
+    duration: float
+    prompt: str
+    reference_images: List[str] = field(default_factory=list)
+    camera: str = ""
+    start: float = 0.0
+    end: float = 0.0
+
+    @property
+    def frame_count(self) -> int:
+        return max(1, int(round(float(self.duration) * FPS)))
+
+
+@dataclass
+class TimelineAudioSpec:
+    duration: float = 15.0
+    snap_at: float = SNAP_AT
+    chime_at: float = CHIME_AT
+    snap_wav: str = ""
+    chime_wav: str = ""
+    bed_wav: str = ""
+    mix_wav: str = ""
+
+
+def _log(message: str) -> None:
+    print(message, flush=True)
+
+
+def detect_ffmpeg() -> str:
+    """优先调用系统 ffmpeg；本机 PATH 没有时，回退到 imageio-ffmpeg 自带二进制。"""
+    candidates = []
+    system = shutil.which("ffmpeg")
+    if system:
+        candidates.append(system)
+    try:
+        import imageio_ffmpeg
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled:
+            candidates.append(bundled)
+    except Exception:
+        pass
+    fallback = (
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "Python"
+        / "Python312"
+        / "Lib"
+        / "site-packages"
+        / "imageio_ffmpeg"
+        / "binaries"
+        / "ffmpeg-win-x86_64-v9.0.2.exe"
+    )
+    if fallback.is_file():
+        candidates.append(str(fallback))
+
+    seen = set()
+    for candidate in candidates:
+        path = str(candidate)
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        try:
+            probed = subprocess.run(
+                [path, "-version"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except Exception:
+            continue
+        if probed.returncode == 0:
+            source = "system" if system and path == system else "bundled"
+            _log(f"[ffmpeg] 使用 {source} 二进制: {path}")
+            return path
+    raise RuntimeError("未找到可用的 ffmpeg。请安装 ffmpeg，或安装 imageio-ffmpeg。")
+
+
+def _run_ffmpeg(ffmpeg: str, args: Sequence[str], timeout: int = 180) -> subprocess.CompletedProcess:
+    cmd = [ffmpeg, "-hide_banner", "-y", *args]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"ffmpeg 失败: {detail[-1200:]}")
+    return result
+
+
+def _db_to_amp(db: float) -> float:
+    return 10.0 ** (float(db) / 20.0)
+
+
+def _amp_to_db(amp: float) -> float:
+    if amp <= 1e-12:
+        return -120.0
+    return 20.0 * math.log10(amp)
+
+
+def _write_wav(path: Path, samples: Sequence[float], rate: int = AUDIO_RATE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = bytearray()
+    for sample in samples:
+        clipped = max(-1.0, min(1.0, float(sample)))
+        pcm.extend(struct.pack("<h", int(round(clipped * 32767.0))))
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(bytes(pcm))
+
+
+def _read_wav(path: Path) -> tuple:
+    with wave.open(str(path), "rb") as handle:
+        channels = handle.getnchannels()
+        width = handle.getsampwidth()
+        rate = handle.getframerate()
+        frames = handle.getnframes()
+        raw = handle.readframes(frames)
+    if width != 2:
+        raise RuntimeError(f"只支持 16-bit wav: {path}")
+    count = len(raw) // 2
+    values = struct.unpack("<" + "h" * count, raw)
+    if channels > 1:
+        mono = []
+        for index in range(0, len(values), channels):
+            mono.append(sum(values[index:index + channels]) / float(channels) / 32768.0)
+        return mono, rate
+    return [value / 32768.0 for value in values], rate
+
+
+def _peak_and_rms(samples: Sequence[float]) -> tuple:
+    if not samples:
+        return 0.0, 0.0, 0
+    peak = 0.0
+    peak_index = 0
+    energy = 0.0
+    for index, sample in enumerate(samples):
+        mag = abs(sample)
+        energy += sample * sample
+        if mag > peak:
+            peak = mag
+            peak_index = index
+    rms = math.sqrt(energy / len(samples))
+    return peak, rms, peak_index
+
+
+def synthesize_snap_wav(path: Path, rate: int = AUDIO_RATE) -> Path:
+    """低沉机械咔哒：短促噪声冲击加低频回弹。"""
+    duration = 0.16
+    total = int(rate * duration)
+    rng = random.Random(38)
+    samples = []
+    for index in range(total):
+        t = index / float(rate)
+        click = (rng.random() * 2.0 - 1.0) * math.exp(-t * 90.0)
+        body = math.sin(2.0 * math.pi * 118.0 * t) * math.exp(-t * 28.0)
+        knock = math.sin(2.0 * math.pi * 62.0 * t) * math.exp(-t * 18.0)
+        samples.append(0.72 * click + 0.55 * body + 0.38 * knock)
+    _write_wav(path, samples, rate)
+    return path
+
+
+def synthesize_chime_wav(path: Path, rate: int = AUDIO_RATE) -> Path:
+    """清脆双频充电提示音。"""
+    duration = 0.55
+    total = int(rate * duration)
+    samples = []
+    for index in range(total):
+        t = index / float(rate)
+        env = math.exp(-t * 5.4)
+        high = math.sin(2.0 * math.pi * 1318.5 * t)
+        mid = math.sin(2.0 * math.pi * 987.8 * t)
+        samples.append(env * (0.62 * high + 0.48 * mid))
+    _write_wav(path, samples, rate)
+    return path
+
+
+def synthesize_bed_wav(path: Path, duration: float = 15.0, rate: int = AUDIO_RATE) -> Path:
+    """低沉商务环境底噪。"""
+    total = int(round(duration * rate))
+    rng = random.Random(15)
+    brown = 0.0
+    samples = []
+    for index in range(total):
+        brown = 0.985 * brown + 0.015 * (rng.random() * 2.0 - 1.0)
+        hum = 0.012 * math.sin(2.0 * math.pi * 46.0 * index / float(rate))
+        samples.append(brown * 0.22 + hum)
+    _write_wav(path, samples, rate)
+    return path
+
+
+def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = None) -> TimelineAudioSpec:
+    """生成 snap.wav、chime.wav、底噪，并混合成 15 秒时间线。峰值锁在 -16 dB。"""
+    spec = spec or TimelineAudioSpec()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = Path(spec.snap_wav) if spec.snap_wav else output_dir / "snap.wav"
+    chime_path = Path(spec.chime_wav) if spec.chime_wav else output_dir / "chime.wav"
+    bed_path = Path(spec.bed_wav) if spec.bed_wav else output_dir / "room_bed.wav"
+    mix_path = Path(spec.mix_wav) if spec.mix_wav else output_dir / "timeline_mix.wav"
+
+    if not snap_path.is_file():
+        synthesize_snap_wav(snap_path)
+        _log(f"[audio] 未找到外部吸附声，已生成 {snap_path}")
+    if not chime_path.is_file():
+        synthesize_chime_wav(chime_path)
+        _log(f"[audio] 未找到外部充电提示音，已生成 {chime_path}")
+    if not bed_path.is_file():
+        synthesize_bed_wav(bed_path, spec.duration)
+        _log(f"[audio] 已生成商务底噪 {bed_path}")
+
+    bed, rate = _read_wav(bed_path)
+    snap, snap_rate = _read_wav(snap_path)
+    chime, chime_rate = _read_wav(chime_path)
+    if snap_rate != rate or chime_rate != rate:
+        raise RuntimeError("音效采样率与底噪不一致")
+
+    total = int(round(spec.duration * rate))
+    mix = [0.0] * total
+    for index in range(min(total, len(bed))):
+        mix[index] = bed[index] * 0.35
+
+    def _stamp(source: Sequence[float], at_seconds: float, gain: float) -> None:
+        start = int(round(at_seconds * rate))
+        for offset, sample in enumerate(source):
+            dest = start + offset
+            if 0 <= dest < total:
+                mix[dest] += sample * gain
+
+    _stamp(snap, spec.snap_at, 0.95)
+    _stamp(chime, spec.chime_at, 0.72)
+
+    peak, _rms, peak_index = _peak_and_rms(mix)
+    target = _db_to_amp(TARGET_PEAK_DB)
+    if peak > 1e-9:
+        scale = target / peak
+        mix = [sample * scale for sample in mix]
+    _write_wav(mix_path, mix, rate)
+
+    peak, rms, peak_index = _peak_and_rms(mix)
+    _log(
+        "[audio] 时间线对齐: "
+        f"snap={spec.snap_at:.3f}s, chime={spec.chime_at:.3f}s, "
+        f"peak={_amp_to_db(peak):.2f} dB @ {peak_index / float(rate):.3f}s, "
+        f"rms={_amp_to_db(rms):.2f} dB"
+    )
+    spec.snap_wav = str(snap_path)
+    spec.chime_wav = str(chime_path)
+    spec.bed_wav = str(bed_path)
+    spec.mix_wav = str(mix_path)
+    return spec
+
+
+def _cover_resize(image: Image.Image, width: int, height: int) -> Image.Image:
+    src = image.convert("RGB")
+    scale = max(width / float(src.width), height / float(src.height))
+    resized = src.resize(
+        (max(1, int(round(src.width * scale))), max(1, int(round(src.height * scale)))),
+        Image.Resampling.LANCZOS,
+    )
+    left = max(0, (resized.width - width) // 2)
+    top = max(0, (resized.height - height) // 2)
+    return resized.crop((left, top, left + width, top + height))
+
+
+def _zoom_crop(image: Image.Image, zoom: float, width: int, height: int) -> Image.Image:
+    zoom = max(1.0, float(zoom))
+    base = _cover_resize(image, width, height)
+    if zoom <= 1.001:
+        return base
+    crop_w = max(1, int(round(width / zoom)))
+    crop_h = max(1, int(round(height / zoom)))
+    left = (width - crop_w) // 2
+    top = (height - crop_h) // 2
+    return base.crop((left, top, left + crop_w, top + crop_h)).resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _blend(a: Image.Image, b: Image.Image, alpha: float) -> Image.Image:
+    alpha = max(0.0, min(1.0, float(alpha)))
+    return Image.blend(a.convert("RGB"), b.convert("RGB"), alpha)
+
+
+def charger_three_shot_timeline(
+    primary_image_path: str,
+    side_gap_image_path: Optional[str] = None,
+) -> List[ShotSpec]:
+    """无线充标准 15 秒三分镜模板。"""
+    primary = str(Path(primary_image_path).resolve())
+    side = str(Path(side_gap_image_path).resolve()) if side_gap_image_path else ""
+    shot2_refs = [side, primary] if side else [primary]
+    dual_lock = (
+        "Use the side-gap reference as the opening pose and the front reference as the product identity. "
+        if side
+        else "Only the front reference is available. Keep the stand identity locked to that image. "
+    )
+    shots = [
+        ShotSpec(
+            index=1,
+            name="opening_hook",
+            duration=3.5,
+            start=0.0,
+            end=3.5,
+            camera="slow front push-in, full stand and base readable",
+            reference_images=[primary],
+            prompt=(
+                "Silent commercial product shot. Open on the front of the exact foldable charging stand from the reference image. "
+                "The phone is already seated. Slow push-in shows the complete stand, the base, and the tabletop texture. "
+                "Lock stand geometry, hinge, and base. No hands, no extra text, no scene change. "
+                "Do not crop down to a phone edge. Vertical 9:16."
+            ),
+        ),
+        ShotSpec(
+            index=2,
+            name="magnetic_close",
+            duration=5.0,
+            start=3.5,
+            end=8.5,
+            camera="three-quarter side macro, gap then magnetic seat",
+            reference_images=shot2_refs,
+            prompt=(
+                "Silent commercial product shot. Three-quarter side macro of the same charging stand. "
+                + dual_lock
+                + "Start with a small visible gap between the phone and the magnetic pad. "
+                "The magnet then pulls the phone straight in until the back seats flush on the pad. "
+                "The pad stays dark metal for the entire shot. No halo, no white ring, no glow, no lightning icon. "
+                "No hard cut. Keep the stand base readable. No hands. Vertical 9:16."
+            ),
+        ),
+        ShotSpec(
+            index=3,
+            name="structure_packshot",
+            duration=6.5,
+            start=8.5,
+            end=15.0,
+            camera="lateral move across the damping hinge, then pull back to centered hold",
+            reference_images=[primary] + ([side] if side else []),
+            prompt=(
+                "Silent commercial product shot. Move laterally across the damping metal fold hinge and the portable thickness "
+                "of the same charging stand. Then pull back smoothly. The phone stays seated. "
+                "The phone screen shows a subtle charging state. End on a centered hold of the complete stand and base. "
+                "The charging pad stays dark metal. No halo, no white ring, no lightning icon. No hands. Vertical 9:16."
+            ),
+        ),
+    ]
+    return shots
+
+
+class FFmpegAssembler:
+    """分镜拼接与商业音轨压入。"""
+
+    def __init__(self, ffmpeg_path: Optional[str] = None):
+        self.ffmpeg = ffmpeg_path or detect_ffmpeg()
+
+    def normalize_silent_shot(self, source: Path, dest: Path, frame_count: int) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        vf = (
+            f"scale={FRAME_W}:{FRAME_H}:force_original_aspect_ratio=increase,"
+            f"crop={FRAME_W}:{FRAME_H},fps={FPS},setsar=1"
+        )
+        _run_ffmpeg(
+            self.ffmpeg,
+            [
+                "-i", str(source),
+                "-an",
+                "-vf", vf,
+                "-frames:v", str(frame_count),
+                "-c:v", "libx264",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(dest),
+            ],
+        )
+        return dest
+
+    def concat_shots(self, shot_paths: Sequence[str], output_video: str) -> str:
+        paths = [Path(item) for item in shot_paths]
+        if not paths:
+            raise RuntimeError("没有可拼接的分镜")
+        for path in paths:
+            if not path.is_file():
+                raise RuntimeError(f"分镜文件不存在: {path}")
+        output = Path(output_video)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if len(paths) == 1:
+            shutil.copyfile(paths[0], output)
+            return str(output)
+
+        with tempfile.TemporaryDirectory(prefix="industrial_concat_") as tmp:
+            list_path = Path(tmp) / "concat.txt"
+            lines = []
+            for path in paths:
+                safe = path.resolve().as_posix().replace("'", r"'\''")
+                lines.append(f"file '{safe}'")
+            list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            copy_cmd = [
+                "-f", "concat", "-safe", "0", "-i", str(list_path),
+                "-c", "copy", "-an", str(output),
+            ]
+            copied = subprocess.run(
+                [self.ffmpeg, "-hide_banner", "-y", *copy_cmd],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if copied.returncode != 0 or not output.is_file() or output.stat().st_size < 32:
+                _run_ffmpeg(
+                    self.ffmpeg,
+                    [
+                        "-f", "concat", "-safe", "0", "-i", str(list_path),
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+                        "-movflags", "+faststart", str(output),
+                    ],
+                )
+        _log(f"[concat] {len(paths)} 个分镜已拼接 -> {output}")
+        return str(output)
+
+    def mux_audio_track(self, video_path: str, timeline_audio_spec: TimelineAudioSpec, final_output_path: str) -> str:
+        video = Path(video_path)
+        audio = Path(timeline_audio_spec.mix_wav)
+        final = Path(final_output_path)
+        if not video.is_file():
+            raise RuntimeError(f"待压音视频不存在: {video}")
+        if not audio.is_file():
+            raise RuntimeError(f"时间线音轨不存在: {audio}")
+        final.parent.mkdir(parents=True, exist_ok=True)
+        _run_ffmpeg(
+            self.ffmpeg,
+            [
+                "-i", str(video),
+                "-i", str(audio),
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-ar", str(AUDIO_RATE),
+                "-ac", "1",
+                "-shortest",
+                "-movflags", "+faststart",
+                str(final),
+            ],
+        )
+        metrics = measure_media_audio(final, self.ffmpeg)
+        _log(
+            "[mux] 成片音轨: "
+            f"peak={metrics['peak_db']:.2f} dB, rms={metrics['rms_db']:.2f} dB, "
+            f"peak_at={metrics['peak_at']:.3f}s"
+        )
+        if not (PEAK_DB_MIN - 0.6 <= metrics["peak_db"] <= PEAK_DB_MAX + 0.6):
+            _log("[mux] AAC 后峰值偏离广播区间，按测量结果回修增益")
+            self._remux_with_gain(video, audio, final, metrics["peak_db"])
+            metrics = measure_media_audio(final, self.ffmpeg)
+            _log(
+                "[mux] 回修后音轨: "
+                f"peak={metrics['peak_db']:.2f} dB, rms={metrics['rms_db']:.2f} dB, "
+                f"peak_at={metrics['peak_at']:.3f}s"
+            )
+        return str(final)
+
+    def _remux_with_gain(self, video: Path, audio: Path, final: Path, current_peak_db: float) -> None:
+        delta = TARGET_PEAK_DB - float(current_peak_db)
+        _run_ffmpeg(
+            self.ffmpeg,
+            [
+                "-i", str(video),
+                "-i", str(audio),
+                "-filter:a", f"volume={delta:.3f}dB",
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-ar", str(AUDIO_RATE),
+                "-ac", "1",
+                "-shortest",
+                "-movflags", "+faststart",
+                str(final),
+            ],
+        )
+
+
+def measure_media_audio(media_path: Path, ffmpeg: Optional[str] = None) -> dict:
+    ffmpeg = ffmpeg or detect_ffmpeg()
+    media_path = Path(media_path)
+    with tempfile.TemporaryDirectory(prefix="industrial_probe_") as tmp:
+        wav_path = Path(tmp) / "probe.wav"
+        _run_ffmpeg(
+            ffmpeg,
+            ["-i", str(media_path), "-vn", "-ac", "1", "-ar", str(AUDIO_RATE), str(wav_path)],
+        )
+        samples, rate = _read_wav(wav_path)
+    peak, rms, peak_index = _peak_and_rms(samples)
+    duration = len(samples) / float(rate) if rate else 0.0
+    return {
+        "duration": duration,
+        "peak_db": _amp_to_db(peak),
+        "rms_db": _amp_to_db(rms),
+        "peak_at": peak_index / float(rate) if rate else 0.0,
+        "sample_rate": rate,
+        "samples": len(samples),
+    }
+
+
+def probe_video_duration(video_path: Path, ffmpeg: Optional[str] = None) -> float:
+    ffmpeg = ffmpeg or detect_ffmpeg()
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(video_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    text = (result.stderr or "") + (result.stdout or "")
+    marker = "Duration: "
+    start = text.find(marker)
+    if start < 0:
+        raise RuntimeError(f"无法读取时长: {video_path}")
+    stamp = text[start + len(marker): start + len(marker) + 11]
+    hours, minutes, seconds = stamp.split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _encode_frames(ffmpeg: str, frame_dir: Path, frame_count: int, output_path: Path) -> None:
+    _run_ffmpeg(
+        ffmpeg,
+        [
+            "-framerate", str(FPS),
+            "-i", str(frame_dir / "frame_%04d.jpg"),
+            "-frames:v", str(frame_count),
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-an",
+            "-movflags", "+faststart",
+            str(output_path),
+        ],
+    )
+
+
+def _simulate_shot(shot: ShotSpec, output_path: Path, ffmpeg: str) -> Path:
+    """本地模拟分镜：用参考图做确定性运镜，保证装配线在无 API 时也能走通。"""
+    refs = [Path(item) for item in shot.reference_images if item and Path(item).is_file()]
+    if not refs:
+        raise RuntimeError(f"Shot {shot.index} 缺少参考图")
+    primary = Image.open(refs[-1] if shot.index == 2 and len(refs) > 1 else refs[0])
+    side = Image.open(refs[0]) if shot.index == 2 and len(refs) > 1 else primary
+    frame_count = shot.frame_count
+    with tempfile.TemporaryDirectory(prefix=f"industrial_shot_{shot.index}_") as tmp:
+        frame_dir = Path(tmp)
+        for index in range(frame_count):
+            progress = index / float(max(1, frame_count - 1))
+            if shot.index == 1:
+                frame = _zoom_crop(primary, 1.0 + 0.08 * progress, FRAME_W, FRAME_H)
+            elif shot.index == 2:
+                # 分镜从 3.5s 开始，3.8s 贴平，对应本镜第 0.3 秒。
+                seat_frame = int(round((SNAP_AT - shot.start) * FPS))
+                start_frame = _zoom_crop(side, 1.06, FRAME_W, FRAME_H)
+                end_frame = _zoom_crop(primary, 1.04, FRAME_W, FRAME_H)
+                if index <= max(1, seat_frame - 2):
+                    frame = start_frame
+                elif index >= seat_frame:
+                    frame = end_frame
+                else:
+                    alpha = (index - (seat_frame - 2)) / 2.0
+                    frame = _blend(start_frame, end_frame, alpha)
+            else:
+                if progress < 0.45:
+                    frame = _zoom_crop(primary, 1.16 - 0.10 * (progress / 0.45), FRAME_W, FRAME_H)
+                else:
+                    frame = _zoom_crop(primary, 1.04, FRAME_W, FRAME_H)
+            frame.save(frame_dir / f"frame_{index:04d}.jpg", quality=90)
+        _encode_frames(ffmpeg, frame_dir, frame_count, output_path)
+    _log(f"[sim] Shot {shot.index} {shot.name} {shot.duration:.1f}s -> {output_path}")
+    return output_path
+
+
+def _image_data_url(path: Path) -> str:
+    raw = path.read_bytes()
+    suffix = path.suffix.lower()
+    mime = "image/png" if suffix == ".png" else "image/jpeg"
+    if suffix in {".jpg", ".jpeg", ".png", ".webp"} and len(raw) <= 1_200_000:
+        if suffix == ".webp":
+            mime = "image/webp"
+        encoded = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+    image = Image.open(path).convert("RGB")
+    image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    from io import BytesIO
+
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=88, optimize=True)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def _normalize_endpoint(endpoint: str) -> str:
+    base = (endpoint or DEFAULT_ENDPOINT).strip().rstrip("/")
+    for suffix in ("/videos/generations", "/video/generations", "/videos", "/models"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    return base
+
+
+def _extract_task_id(payload) -> str:
+    if isinstance(payload, dict):
+        for key in ("task_id", "id", "job_id", "generation_id"):
+            value = payload.get(key)
+            if value:
+                return str(value)
+    return ""
+
+
+def _extract_video_url(payload) -> str:
+    stack = [payload]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            for key, value in current.items():
+                if str(key).lower() in {"video_url", "url", "output_url", "download_url", "result_url", "mp4_url"} and isinstance(value, str) and value.startswith("http"):
+                    return value
+                stack.append(value)
+        elif isinstance(current, list):
+            stack.extend(current)
+    return ""
+
+
+def _download_video(url: str, headers: dict) -> bytes:
+    response = requests.get(url, headers=headers, timeout=120)
+    response.raise_for_status()
+    return response.content
+
+
+def render_shot_via_api(
+    shot: ShotSpec,
+    api_key: str,
+    output_path: Path,
+    endpoint: str = DEFAULT_ENDPOINT,
+    model_id: str = DEFAULT_MODEL_ID,
+) -> Path:
+    """提交单个静音分镜，并下载原始视频。"""
+    base = _normalize_endpoint(endpoint)
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    images = [_image_data_url(Path(item)) for item in shot.reference_images if item and Path(item).is_file()]
+    if not images:
+        raise RuntimeError(f"Shot {shot.index} 没有可用参考图")
+    seconds = max(1, int(math.ceil(float(shot.duration) - 1e-6)))
+    payload = {
+        "model": model_id,
+        "prompt": shot.prompt,
+        "seconds": seconds,
+        "aspect_ratio": "9:16",
+        "resolution": "720p",
+        "images": images,
+    }
+    _log(f"[api] Shot {shot.index} 提交 {model_id}, seconds={seconds}, refs={len(images)}")
+    response = requests.post(f"{base}/videos", headers=headers, json=payload, timeout=60)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Shot {shot.index} 提交失败 HTTP {response.status_code}: {response.text[:500]}")
+    content_type = (response.headers.get("Content-Type") or "").lower()
+    if "video/" in content_type or "octet-stream" in content_type:
+        output_path.write_bytes(response.content)
+        return output_path
+    data = response.json()
+    video_url = _extract_video_url(data)
+    task_id = _extract_task_id(data)
+    if video_url and not task_id:
+        output_path.write_bytes(_download_video(video_url, headers))
+        return output_path
+    if not task_id:
+        raise RuntimeError(f"Shot {shot.index} 未返回 task id: {str(data)[:400]}")
+
+    deadline = time.time() + 900
+    status = ""
+    while time.time() < deadline:
+        poll = requests.get(f"{base}/videos/{task_id}", headers=headers, timeout=20)
+        if poll.status_code >= 400:
+            raise RuntimeError(f"Shot {shot.index} 查询失败 HTTP {poll.status_code}")
+        body = poll.json()
+        status = str(body.get("status") or body.get("state") or "").strip().lower()
+        video_url = _extract_video_url(body)
+        if status in {"failed", "error", "canceled", "cancelled", "failure"}:
+            raise RuntimeError(f"Shot {shot.index} 远端失败: {status}")
+        if status in {"succeeded", "completed", "success"} or video_url:
+            if video_url:
+                output_path.write_bytes(_download_video(video_url, headers))
+            else:
+                content = requests.get(f"{base}/videos/{task_id}/content", headers=headers, timeout=180)
+                content.raise_for_status()
+                output_path.write_bytes(content.content)
+            _log(f"[api] Shot {shot.index} 完成 -> {output_path}")
+            return output_path
+        time.sleep(3.0)
+    raise RuntimeError(f"Shot {shot.index} 轮询超时, last status={status or 'unknown'}")
+
+
+def _render_all_shots(
+    shots: Sequence[ShotSpec],
+    output_dir: Path,
+    ffmpeg: str,
+    api_key: Optional[str],
+    simulate: bool,
+    endpoint: str,
+    model_id: str,
+) -> List[Path]:
+    assembler = FFmpegAssembler(ffmpeg)
+    raw_paths = []
+    silent_paths = []
+
+    def _one(shot: ShotSpec) -> tuple:
+        raw_path = output_dir / f"shot_{shot.index:02d}_raw.mp4"
+        silent_path = output_dir / f"shot_{shot.index:02d}_silent.mp4"
+        if simulate:
+            _simulate_shot(shot, raw_path, ffmpeg)
+        else:
+            render_shot_via_api(shot, api_key or "", raw_path, endpoint=endpoint, model_id=model_id)
+        assembler.normalize_silent_shot(raw_path, silent_path, shot.frame_count)
+        return shot.index, silent_path
+
+    if simulate or len(shots) == 1:
+        for shot in shots:
+            _index, silent_path = _one(shot)
+            silent_paths.append(silent_path)
+            _log(f"[shot] Shot {shot.index} {shot.name} 就绪, {shot.frame_count} 帧, 参考图 {len(shot.reference_images)} 张")
+    else:
+        done = {}
+        with ThreadPoolExecutor(max_workers=min(3, len(shots))) as pool:
+            futures = [pool.submit(_one, shot) for shot in shots]
+            for future in as_completed(futures):
+                index, silent_path = future.result()
+                done[index] = silent_path
+                shot = next(item for item in shots if item.index == index)
+                _log(f"[shot] Shot {shot.index} {shot.name} 就绪, {shot.frame_count} 帧, 参考图 {len(shot.reference_images)} 张")
+        silent_paths = [done[shot.index] for shot in shots]
+    return silent_paths
+
+
+def run_industrial_charging_station_pipeline(
+    primary_image_path,
+    side_gap_image_path=None,
+    api_key=None,
+    output_dir="./output_industrial",
+    simulate: Optional[bool] = None,
+    endpoint: str = DEFAULT_ENDPOINT,
+    model_id: str = DEFAULT_MODEL_ID,
+) -> str:
+    """模式 C 一键调用桥接：三分镜装配，输出 final_commercial_ad.mp4。"""
+    primary = Path(primary_image_path)
+    if not primary.is_file():
+        raise RuntimeError(f"正面参考图不存在: {primary}")
+    side = Path(side_gap_image_path) if side_gap_image_path else None
+    if side is not None and not side.is_file():
+        raise RuntimeError(f"侧面间隙参考图不存在: {side}")
+
+    out_dir = Path(output_dir)
+    if not out_dir.is_absolute():
+        out_dir = (Path.cwd() / out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    key = (api_key or "").strip()
+    if simulate is None:
+        simulate = not bool(key)
+    if not simulate and not key:
+        raise RuntimeError("真实渲染需要 API Key")
+
+    ffmpeg = detect_ffmpeg()
+    shots = charger_three_shot_timeline(str(primary), str(side) if side else None)
+    _log("[pipeline] 无线充 15 秒三分镜装配线启动")
+    _log(f"[pipeline] 模式: {'本地模拟' if simulate else '接口渲染'}")
+    _log(f"[pipeline] 正面图: {primary}")
+    _log(f"[pipeline] 侧面间隙图: {side if side else '未提供，Shot 2 回退到正面图'}")
+    for shot in shots:
+        _log(
+            f"[shot-plan] Shot {shot.index} {shot.name} "
+            f"{shot.start:.1f}-{shot.end:.1f}s | {shot.camera} | refs={len(shot.reference_images)}"
+        )
+
+    silent_paths = _render_all_shots(
+        shots,
+        out_dir,
+        ffmpeg,
+        key,
+        simulate,
+        endpoint,
+        model_id,
+    )
+    assembler = FFmpegAssembler(ffmpeg)
+    concat_path = out_dir / "assembled_silent.mp4"
+    assembler.concat_shots([str(path) for path in silent_paths], str(concat_path))
+
+    audio_spec = build_timeline_audio(out_dir, TimelineAudioSpec())
+    final_path = out_dir / FINAL_NAME
+    assembler.mux_audio_track(str(concat_path), audio_spec, str(final_path))
+
+    video_duration = probe_video_duration(final_path, ffmpeg)
+    audio_metrics = measure_media_audio(final_path, ffmpeg)
+    report = {
+        "final_path": str(final_path.resolve()),
+        "simulate": simulate,
+        "shots": [asdict(shot) for shot in shots],
+        "snap_at": SNAP_AT,
+        "chime_at": CHIME_AT,
+        "video_duration": video_duration,
+        "audio": audio_metrics,
+        "ffmpeg": ffmpeg,
+    }
+    report_path = out_dir / "assembly_report.json"
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    _log(f"[pipeline] 成片时长 {video_duration:.3f}s")
+    _log(f"[pipeline] 最终成片: {final_path.resolve()}")
+    return str(final_path.resolve())
+
+
+def run_mode_c_industrial_charger_pipeline(
+    primary_image_path,
+    side_gap_image_path=None,
+    api_key=None,
+    output_dir="./output_industrial",
+) -> str:
+    """给模式 C 后台调用的别名，客户页不展示分镜 Prompt。"""
+    return run_industrial_charging_station_pipeline(
+        primary_image_path,
+        side_gap_image_path=side_gap_image_path,
+        api_key=api_key,
+        output_dir=output_dir,
+    )
