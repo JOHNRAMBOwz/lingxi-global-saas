@@ -1775,6 +1775,10 @@ def run_mode_c_industrial_charger_pipeline(
     endpoint=None,
     model_id=None,
     simulate=None,
+    duration=15,
+    variant="A",
+    voiceover_text="",
+    product_name="",
 ) -> str:
     """模式 C 无线充一键装配入口。分镜 Prompt 只在后台使用，不回传客户页。"""
     from industrial_ad_pipeline import run_industrial_charging_station_pipeline
@@ -1784,6 +1788,10 @@ def run_mode_c_industrial_charger_pipeline(
         "api_key": api_key,
         "output_dir": output_dir,
         "simulate": simulate,
+        "duration": duration,
+        "variant": variant,
+        "voiceover_text": voiceover_text,
+        "product_name": product_name,
     }
     if endpoint:
         kwargs["endpoint"] = endpoint
@@ -1811,13 +1819,22 @@ def _run_mode_c_charger_industrial_pack(
     endpoint: str,
     api_key: str,
     model_label: str,
+    duration: int = 15,
+    n_variants: int = 1,
+    voiceover_enabled: bool = False,
+    voiceover_script: str = "",
     progress_cb=None,
 ) -> dict:
     """无线充客户成片改走三分镜装配线。页面只拿回成片，不展示分镜 Prompt。"""
+    from industrial_ad_pipeline import default_charger_voiceover, normalize_charger_duration
+
     model_profile = resolve_mode_c_model(model_label)
     use_live = bool(_clean_gateway_input(endpoint) and _clean_gateway_input(api_key))
+    duration = normalize_charger_duration(duration)
+    variant_codes = ["A", "B", "C"][: max(1, min(3, int(n_variants or 1)))]
     work = tempfile.mkdtemp(prefix="mode_c_industrial_")
     logs = []
+    results = []
     try:
         primary = refs[0]
         primary_path = os.path.join(work, "primary" + _mode_c_ref_suffix(primary.get("filename") or "", primary.get("mime") or ""))
@@ -1829,67 +1846,69 @@ def _run_mode_c_charger_industrial_pack(
             side_path = os.path.join(work, "side_gap" + _mode_c_ref_suffix(side.get("filename") or "", side.get("mime") or ""))
             with open(side_path, "wb") as handle:
                 handle.write(side.get("bytes") or b"")
-        if progress_cb:
-            progress_cb(0.08)
-        final_path = run_mode_c_industrial_charger_pipeline(
-            primary_path,
-            side_gap_image_path=side_path,
-            api_key=_clean_gateway_input(api_key) if use_live else None,
-            output_dir=os.path.join(work, "out"),
-            endpoint=_clean_gateway_input(endpoint) or MODE_C_DEFAULT_ENDPOINT,
-            model_id=model_profile.get("id") or "seedance-2.5",
-            simulate=not use_live,
-        )
-        with open(final_path, "rb") as handle:
-            video_bytes = handle.read()
-        if progress_cb:
-            progress_cb(1.0)
-        source = "live" if use_live else "sandbox"
-        result = {
-            "code": "A",
-            "label": "工业装配成片",
-            "video_bytes": video_bytes,
-            "video_url": "",
-            "public_url": "",
-            "mime": "video/mp4",
-            "source": source,
-            "logs": logs,
-        }
-        return {
-            "results": [result],
-            "sandbox": not use_live,
-            "live_ok": 1 if use_live else 0,
-            "product_name": product_name,
-            "duration": MODE_C_CHARGER_MVP_SECONDS,
-            "shot_count": 3,
-            "aspect": aspect,
-            "model": model_profile.get("label") or model_label,
-            "gateway_logs": logs,
-        }
-    except Exception as exc:
-        logs.append({"action": "INDUSTRIAL_PIPELINE", "error": f"{type(exc).__name__}: {exc}"})
-        if use_live:
-            return {
-                "results": [{
-                    "code": "A",
-                    "label": "工业装配成片",
+        custom_script = (voiceover_script or "").strip()
+        default_a = default_charger_voiceover(product_name, duration, "A")
+        use_custom = bool(voiceover_enabled and custom_script and custom_script != default_a)
+        for index, code in enumerate(variant_codes):
+            if progress_cb:
+                progress_cb(index / float(len(variant_codes)))
+            spoken = ""
+            if voiceover_enabled:
+                spoken = custom_script if use_custom else default_charger_voiceover(product_name, duration, code)
+            try:
+                final_path = run_mode_c_industrial_charger_pipeline(
+                    primary_path,
+                    side_gap_image_path=side_path,
+                    api_key=_clean_gateway_input(api_key) if use_live else None,
+                    output_dir=os.path.join(work, f"out_{code}"),
+                    endpoint=_clean_gateway_input(endpoint) or MODE_C_DEFAULT_ENDPOINT,
+                    model_id=model_profile.get("id") or "seedance-2.5",
+                    simulate=not use_live,
+                    duration=duration,
+                    variant=code,
+                    voiceover_text=spoken,
+                    product_name=product_name,
+                )
+                with open(final_path, "rb") as handle:
+                    video_bytes = handle.read()
+                results.append({
+                    "code": code,
+                    "label": f"工业装配成片 {code}",
+                    "video_bytes": video_bytes,
+                    "video_url": "",
+                    "public_url": "",
+                    "mime": "video/mp4",
+                    "source": "live" if use_live else "sandbox",
+                    "logs": [],
+                })
+            except Exception as exc:
+                logs.append({"action": "INDUSTRIAL_PIPELINE", "variant": code, "error": f"{type(exc).__name__}: {exc}"})
+                if not use_live:
+                    raise
+                results.append({
+                    "code": code,
+                    "label": f"工业装配成片 {code}",
                     "video_bytes": b"",
                     "video_url": "",
                     "public_url": "",
                     "mime": "video/mp4",
                     "source": "sandbox-fallback",
-                    "logs": logs,
-                }],
-                "sandbox": True,
-                "live_ok": 0,
-                "product_name": product_name,
-                "duration": MODE_C_CHARGER_MVP_SECONDS,
-                "shot_count": 3,
-                "aspect": aspect,
-                "model": model_profile.get("label") or model_label,
-                "gateway_logs": logs,
-            }
-        raise
+                    "logs": list(logs),
+                })
+        if progress_cb:
+            progress_cb(1.0)
+        live_ok = sum(1 for item in results if item.get("source") == "live")
+        return {
+            "results": results,
+            "sandbox": (not use_live) or live_ok == 0,
+            "live_ok": live_ok,
+            "product_name": product_name,
+            "duration": duration,
+            "shot_count": 3,
+            "aspect": aspect,
+            "model": model_profile.get("label") or model_label,
+            "gateway_logs": logs,
+        }
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -2474,14 +2493,14 @@ def run_mode_c_pipeline(
     model_label: str,
     progress_cb=None,
     reference_images=None,
+    voiceover_enabled: bool = False,
+    voiceover_script: str = "",
 ) -> dict:
     duration = clamp_mode_c_duration(duration)
     early_names = [filename or ""]
     for item in reference_images or []:
         if isinstance(item, dict):
             early_names.append(item.get("filename") or "")
-    if _mode_c_is_charger_reference(product_name, early_names):
-        duration = MODE_C_CHARGER_MVP_SECONDS
     shot_count = shot_count_for_duration(duration)
     model_profile = resolve_mode_c_model(model_label)
     refs = []
@@ -2510,6 +2529,10 @@ def run_mode_c_pipeline(
             endpoint,
             api_key,
             model_label,
+            duration=duration,
+            n_variants=n_variants,
+            voiceover_enabled=voiceover_enabled,
+            voiceover_script=voiceover_script,
             progress_cb=progress_cb,
         )
     directives = _blackbox_variant_directives(
@@ -2675,8 +2698,7 @@ def _on_mode_c_demo_asset_change():
     if loaded:
         st.session_state.mode_c_product_name = loaded["product_name"]
         if _mode_c_is_charger_reference(loaded.get("product_name"), [loaded.get("filename")]):
-            st.session_state.mode_c_duration_preset = MODE_C_DURATION_PRESETS[0]
-            st.session_state.mode_c_duration_seconds = MODE_C_CHARGER_MVP_SECONDS
+            st.session_state.mode_c_voiceover_enabled = True
 
 
 def _sync_mode_c_model_id_from_select():
@@ -3089,11 +3111,36 @@ def render_mode_c_ui():
         product_name,
         [item.get("filename") or "" for item in active_refs],
     )
-    if charger_mvp:
-        duration = MODE_C_CHARGER_MVP_SECONDS
     n_variants = 2 if variant_label.startswith("生成 2") else 3
+    voiceover_enabled = False
+    voiceover_script = ""
     if charger_mvp:
-        timeline_text = "当前无线充走 15 秒三分镜装配：正面开场、侧面磁吸合拢、转轴与定格。第二张参考图作为侧面间隙图"
+        from industrial_ad_pipeline import default_charger_voiceover
+
+        if "mode_c_voiceover_enabled" not in st.session_state:
+            st.session_state.mode_c_voiceover_enabled = True
+        voiceover_enabled = st.checkbox(
+            "加入产品讲解 / Add product narration",
+            key="mode_c_voiceover_enabled",
+        )
+        auto_script = default_charger_voiceover(product_name, duration, "A")
+        previous_auto = st.session_state.get("mode_c_voiceover_auto", "")
+        current_script = st.session_state.get("mode_c_voiceover_script", "")
+        if (not current_script) or current_script == previous_auto:
+            st.session_state.mode_c_voiceover_script = auto_script
+        st.session_state.mode_c_voiceover_auto = auto_script
+        voiceover_script = st.text_area(
+            "产品讲解稿 / Narration script",
+            key="mode_c_voiceover_script",
+            height=110,
+            disabled=not voiceover_enabled,
+            help="默认按当前时长自动写英文讲解。改过的稿会用于每一条成片。关掉开关后只保留音效，不朗读。",
+        )
+        voice_note = "，并朗读产品讲解" if voiceover_enabled else "，只保留音效"
+        timeline_text = (
+            f"当前无线充按所选时长出片：{duration} 秒，{n_variants} 条。"
+            f"每条都是正面开场、侧面磁吸合拢、转轴与定格{voice_note}。第二张参考图作为侧面间隙图"
+        )
     elif duration > 30:
         timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
     else:
@@ -3151,6 +3198,8 @@ def render_mode_c_ui():
                     model_label=api_model,
                     progress_cb=_cb,
                     reference_images=active_refs,
+                    voiceover_enabled=voiceover_enabled,
+                    voiceover_script=voiceover_script,
                 )
             if pack.get("gateway_logs"):
                 for event in pack["gateway_logs"]:
@@ -3174,6 +3223,9 @@ def render_mode_c_ui():
         live_ok = int(pack.get("live_ok") or 0)
         total = len(pack.get("results") or [])
         st.markdown("##### 成片结果 / Results")
+        st.caption(
+            f"本次实际出片：{film_seconds} 秒，{total} 条。 / This run produced {film_seconds}s and {total} film(s)."
+        )
         if pack.get("live_ok") or any(item.get("source") == "live" for item in pack.get("results") or []):
             if live_ok == total and total:
                 st.success("生成成功，可以预览和下载。 / Generation succeeded. You can preview and download.")
