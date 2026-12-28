@@ -17,6 +17,7 @@ import requests
 from PIL import Image, ImageEnhance
 
 from backend.ops_log import read_ops_events, write_ops_event
+from pipeline_modules_134 import ContentSafetyGate, MultiPlatformDistributor, ViralReverseEngine
 
 # 页面基础配置
 st.set_page_config(
@@ -93,6 +94,18 @@ st.markdown(
         line-height: 1.55;
         margin: 6px 0 8px 0;
     }
+    .pipeline-beat-card {
+        background: linear-gradient(135deg, #0F172A 0%, #111827 100%);
+        border: 1px solid #334155;
+        border-left: 3px solid #22D3EE;
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 10px;
+        color: #E2E8F0;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+    .pipeline-beat-card strong { color: #67E8F9; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -1911,6 +1924,7 @@ def _submit_i2v_job(
         prepared, prepared_mime = _prepare_reference_bytes(image_bytes, mime)
         image_data_urls = [_image_to_data_url(prepared, prepared_mime)]
     model_lower = model_id.lower()
+    directive = _apply_mode_c_safety_gate(directive)
     payload = {
         "model": model_id,
         "prompt": directive,
@@ -2429,6 +2443,177 @@ def _sync_mode_c_model_id_from_select():
 def _sync_mode_c_duration_from_preset():
     preset = st.session_state.get("mode_c_duration_preset", MODE_C_DURATION_PRESETS[0])
     st.session_state.mode_c_duration_seconds = MODE_C_PRESET_SECONDS.get(preset, 15)
+
+
+def _apply_mode_c_safety_gate(directive: str) -> str:
+    """Mode C 提交前静默过合规闸，并把工业级负向约束写入后台指令。"""
+    gate = ContentSafetyGate()
+    clean, _logs = gate.sanitize_prompt(directive or "")
+    negative = gate.get_defensive_negative_prompt()
+    return f"{clean} Avoid the following: {negative}."
+
+
+def render_pipeline_134_ui():
+    st.markdown("#### 交付台 · 爆款逆向、合规网关与矩阵分发")
+    st.caption("客户可见带货台词与分发文案。成片视觉指令和负向约束只在后台执行，不在本页展示。")
+
+    if "pipeline_viral_script" not in st.session_state:
+        st.session_state.pipeline_viral_script = (
+            "[0-3s] Stop scrolling. This Sony shower speaker is a miracle.\n"
+            "[3-12s] Steam kills cheap speakers, and a phone on the sink never survives a real rinse.\n"
+            "[12-22s] Watch the bass hit every drop. 100% guarantee it never dies in the bathroom.\n"
+            "[22-30s] Grab it now. Best ever deal, click the cart before it is gone."
+        )
+    if "pipeline_product_name" not in st.session_state:
+        st.session_state.pipeline_product_name = "便携式浴室防水蓝牙音箱"
+    if "pipeline_selling_points" not in st.session_state:
+        st.session_state.pipeline_selling_points = (
+            "IPX7 waterproof suction-cup mount\n"
+            "circular button console stays readable in steam\n"
+            "100% guarantee bathroom bass\n"
+            "miracle cure for silent showers"
+        )
+
+    left, right = st.columns([1.15, 1])
+    with left:
+        viral_script = st.text_area("美区爆款带货脚本", key="pipeline_viral_script", height=180)
+    with right:
+        product_name = st.text_input("新产品名称", key="pipeline_product_name")
+        selling_points = st.text_area("核心卖点（每行一条）", key="pipeline_selling_points", height=120)
+
+    run_clicked = st.button(
+        "启动逆向重写、合规清洗与分发打包",
+        type="primary",
+        use_container_width=True,
+        key="pipeline_134_run",
+    )
+    if run_clicked:
+        if not (viral_script or "").strip():
+            st.error("请先填入爆款带货脚本。")
+        elif not (product_name or "").strip():
+            st.error("请填写新产品名称。")
+        else:
+            gate = ContentSafetyGate()
+            engine = ViralReverseEngine()
+            distributor = MultiPlatformDistributor()
+            inbound_clean, inbound_logs = gate.sanitize_prompt(viral_script)
+            points_clean, points_logs = gate.sanitize_prompt(selling_points)
+            rewrite = engine.deconstruct_and_rewrite(
+                viral_script=inbound_clean,
+                new_product_name=product_name.strip(),
+                product_selling_points=points_clean,
+            )
+            script_clean, script_logs = gate.sanitize_prompt(rewrite.get("rewritten_script", ""))
+            visual_clean, visual_logs = gate.sanitize_prompt(rewrite.get("visual_prompt", ""))
+            clean_storyboard = []
+            for item in rewrite.get("storyboard") or []:
+                cleaned_item = dict(item)
+                voice_clean, voice_logs = gate.sanitize_prompt(item.get("voiceover", ""))
+                cleaned_item["voiceover"] = voice_clean
+                script_logs.extend(voice_logs)
+                clean_storyboard.append(cleaned_item)
+            rewrite["storyboard"] = clean_storyboard
+            rewrite["rewritten_script"] = script_clean
+            rewrite["visual_prompt"] = visual_clean
+            queue = distributor.package_for_distribution(
+                {
+                    "name": product_name.strip(),
+                    "market": "US",
+                    "category": "consumer_electronics",
+                    "selling_points": [line.strip() for line in points_clean.splitlines() if line.strip()],
+                },
+                script_clean,
+                "pending_mode_c_film.mp4",
+            )
+            dist_logs = []
+            for task in queue.get("tasks") or []:
+                meta = task.get("metadata") or {}
+                for field in ("title", "caption", "cart_cta", "pinned_comment"):
+                    cleaned, logs = gate.sanitize_prompt(meta.get(field, ""))
+                    meta[field] = cleaned
+                    dist_logs.extend(logs)
+            st.session_state.pipeline_134_result = {
+                "beats": rewrite.get("source_beats") or engine.parse_four_act(inbound_clean),
+                "storyboard": rewrite.get("storyboard") or [],
+                "script": script_clean,
+                "engine": rewrite.get("engine") or "rule_fallback",
+                "inbound_logs": inbound_logs,
+                "points_logs": points_logs,
+                "script_logs": script_logs,
+                "visual_logs": visual_logs,
+                "dist_logs": dist_logs,
+                "intercept_count": len(inbound_logs) + len(points_logs) + len(script_logs) + len(visual_logs) + len(dist_logs),
+                "queue": queue,
+            }
+
+    result = st.session_state.get("pipeline_134_result")
+    if not result:
+        st.info("填入爆款脚本和产品卖点后，即可在本页完成逆向重写、合规清洗和三平台分发打包。")
+        return
+
+    st.markdown(
+        f'<div class="timeline-engine-card">流水线已闭环 · 引擎 {result.get("engine")} · 合规拦截 {result.get("intercept_count", 0)} 处 · 视觉指令已在后台过闸</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("##### 四段论逆向结果")
+    beat_titles = {
+        "hook": "0-3s 黄金抓人钩子",
+        "pain": "3-12s 真实痛点代入",
+        "demo": "12-22s 核心卖点演示",
+        "cta": "22-30s 强转化促单号召",
+    }
+    beats = result.get("beats") or {}
+    for key, title in beat_titles.items():
+        st.markdown(
+            f'<div class="pipeline-beat-card"><strong>{title}</strong><br/>{beats.get(key, "")}</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("##### 新产品原创带货台词")
+    for item in result.get("storyboard") or []:
+        st.markdown(
+            f'<div class="pipeline-beat-card"><strong>{item.get("window", "")} {item.get("title", "")}</strong><br/>{item.get("voiceover", "")}</div>',
+            unsafe_allow_html=True,
+        )
+    if not result.get("storyboard"):
+        st.text(result.get("script") or "")
+
+    st.markdown("##### 合规拦截摘要")
+    log_rows = (
+        [("爆款脚本", item) for item in result.get("inbound_logs") or []]
+        + [("卖点草稿", item) for item in result.get("points_logs") or []]
+        + [("重写台词", item) for item in result.get("script_logs") or []]
+        + [("分发文案", item) for item in result.get("dist_logs") or []]
+    )
+    if log_rows:
+        for source, item in log_rows:
+            st.caption(f"{source} · {item.get('category')} · {item.get('term')} → {item.get('replacement')}")
+    else:
+        st.caption("本轮没有命中高危词。负向视觉约束已在后台附加。")
+    if result.get("visual_logs"):
+        st.caption(f"后台视觉指令另拦截 {len(result['visual_logs'])} 处，原文不在本页展示。")
+
+    st.markdown("##### 三平台分发元数据")
+    queue = result.get("queue") or {}
+    platform_cols = st.columns(3)
+    for col, task in zip(platform_cols, queue.get("tasks") or []):
+        meta = task.get("metadata") or {}
+        with col:
+            st.markdown(f"**{task.get('platform')}**")
+            st.caption(meta.get("title") or "")
+            st.write(meta.get("caption") or "")
+            st.caption(meta.get("hashtag_line") or "")
+            st.caption(meta.get("cart_cta") or "")
+            st.caption(meta.get("pinned_comment") or "")
+    st.download_button(
+        "下载分发任务队列 JSON",
+        data=json.dumps(queue, ensure_ascii=False, indent=2).encode("utf-8"),
+        file_name=f"{queue.get('job_id') or 'pipeline_134_queue'}.json",
+        mime="application/json",
+        use_container_width=True,
+        key="pipeline_134_download",
+    )
 
 
 def render_mode_c_ui():
@@ -3026,13 +3211,18 @@ work_mode = st.radio(
         "模式 A：美区高投产爆品对标库",
         "模式 B：客户新产品工业级分镜编译",
         "✨ 模式 C：多模态全自动成片流水线（直连视频 API · 隐藏 Prompt · 一键成片）",
+        "交付台：爆款逆向 · 合规清洗 · 矩阵分发",
     ],
-    horizontal=True,
+    horizontal=False,
 )
 
 # ==================== 模式 C：黑盒全自动成片 ====================
 if "模式 C" in work_mode:
     render_mode_c_ui()
+
+# ==================== 交付台：模块 1 / 4 / 3 ====================
+elif "交付台" in work_mode:
+    render_pipeline_134_ui()
 
 # ==================== 模式 B：客户新产品 4 镜编译 ====================
 elif work_mode.startswith("模式 B"):
