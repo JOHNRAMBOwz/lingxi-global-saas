@@ -1541,6 +1541,36 @@ def _mode_c_is_speaker_reference(product_name: str, filenames=None) -> bool:
     return any(token in blob for token in ("speaker", "音箱", "mode_c_demo_speaker", "suction"))
 
 
+def _mode_c_is_charger_reference(product_name: str, filenames=None) -> bool:
+    if _mode_c_is_speaker_reference(product_name, filenames):
+        return False
+    blob = _mode_c_reference_blob(product_name, filenames)
+    return any(
+        token in blob
+        for token in (
+            "mode_c_demo_charger",
+            "无线充",
+            "charging station",
+            "charging stand",
+            "wireless charg",
+            "magnetic charg",
+            "magsafe",
+            "3-in-1 charg",
+            "3 in 1 charg",
+        )
+    )
+
+
+MODE_C_CHARGER_MVP_SECONDS = 15
+MODE_C_SHORT_DEFENSE = (
+    "No human hands in frame, no deformed fingers, no floating random text, preserve original stand geometry."
+)
+MODE_C_CHARGER_AUDIO = (
+    "Audio directive: Clean mechanical magnetic snap click sound, subtle electronic charging chime, "
+    "quiet high-end ambient room tone, no dialogue."
+)
+
+
 def _mode_c_clock(seconds: int) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
@@ -1570,9 +1600,21 @@ def _compile_mode_c_directive(
     """后台静默组装同场景三段推进指令；返回值仅供 API 调度，禁止回传前端展示。"""
     en_name = _product_en_token(product_name)
     speaker = _mode_c_is_speaker_reference(product_name, filenames)
+    charger = _mode_c_is_charger_reference(product_name, filenames)
     seconds = max(1, int(segment_seconds or duration or 15))
+    if charger:
+        seconds = MODE_C_CHARGER_MVP_SECONDS
     start, hook_end, demo_end, end = _mode_c_phase_windows(seconds)
     aspect_txt = "9:16 vertical TikTok/Reels framing" if "9:16" in aspect else "16:9 horizontal YouTube/DTC framing"
+    if charger:
+        return _compile_mode_c_charger_directive(
+            en_name,
+            aspect_txt,
+            variant_code,
+            segment_index,
+            segment_count,
+            filenames,
+        )
     if speaker:
         identity = (
             "STRICT REQUIREMENT: Keep the exact physical product shown in the reference image throughout the entire shot. "
@@ -1591,7 +1633,7 @@ def _compile_mode_c_directive(
     else:
         identity = (
             "STRICT REQUIREMENT: Keep the exact physical product shown in the reference image throughout the entire shot. "
-            "Preserve its exact body shape, controls, edges, materials, and mounting hardware. "
+            "Preserve its exact body shape, materials, and mounting hardware. "
             "Do NOT alter product shape. Do NOT add any imaginary logos or text."
         )
         environment = (
@@ -1643,7 +1685,7 @@ def _compile_mode_c_directive(
             "Existing surface texture, edges, and practical light stay physically consistent."
         )
         phase_2 = (
-            "Closer view of the real controls, edges, and material finish already visible in the reference image. "
+            "Closer view of the real material finish and structure already visible in the reference image. "
             "Do not invent parts, and keep the product body recognizable in frame."
         )
         phase_3 = (
@@ -1672,7 +1714,56 @@ def _compile_mode_c_directive(
         f"Phase 3 [{_mode_c_clock(demo_end)}-{_mode_c_clock(end)}, The Brand Packshot]: {phase_3} "
         f"{physics} {anti} "
         f"The product remains visible for the entire shot. {aspect_txt}. "
+        f"Audio directive: quiet high-end ambient room tone, subtle natural product sound, no dialogue. "
         f"Target runtime {seconds}s. Segment {segment_index + 1} of {segment_count}."
+    )
+
+
+def _compile_mode_c_charger_directive(
+    en_name: str,
+    aspect_txt: str,
+    variant_code: str,
+    segment_index: int,
+    segment_count: int,
+    filenames=None,
+) -> str:
+    """无线充 15 秒四拍：底座全貌、磁吸充电、转轴侧面、桌面定格。"""
+    camera = {
+        "A": "Variant A: open on the full upright charging stand with the base visible, then follow the four shots in order.",
+        "B": "Variant B: keep the charging stand base in frame, and use a small side angle on the hinge shot to show thickness.",
+        "C": "Variant C: steady commercial framing of the same charging stand, with the base visible in every shot.",
+    }.get(variant_code, "Variant camera: keep the charging stand base in frame through all four shots.")
+    multi = ""
+    if filenames and len([name for name in filenames if name]) > 1:
+        multi = (
+            " Multiple reference images show the same physical charging stand from different angles. "
+            "Lock identity to every reference image. Do not blend them into a new design."
+        )
+    return (
+        "STRICT REQUIREMENT: Keep the exact physical charging stand shown in the reference image throughout the entire shot. "
+        "Preserve its exact stand geometry, magnetic ring, hinge, materials, and mounting hardware. "
+        "keep charging stand base in frame. "
+        "Do NOT alter product shape. Do NOT add any imaginary logos or text. "
+        "The subject is the charging stand. Do not crop the shot down to a phone edge. "
+        "Environment continuity: Keep the exact environment, background, mounting surface, and lighting already present in the reference image. "
+        "Do not relocate the product or change to an unrelated scene. "
+        "Raw realistic commercial product video, natural practical lighting, crisp optical focus, honest material textures, "
+        "real physical surface reflections. "
+        f"Image-to-video of {en_name}. {camera}{multi} "
+        "One continuous same-scene progression, no hard cuts between unrelated locations. "
+        "Beat 1 [0.00s-3.75s]: Show the complete charging stand base and upright form. "
+        "The full stand stays readable. Do not tighten the frame until only a phone edge remains. "
+        "keep charging stand base in frame. "
+        "Beat 2 [3.75s-7.50s]: Close view of the rear magnetic ring and hinge metal texture. "
+        "The phone screen shows a subtle charging animation. keep charging stand base in frame. "
+        "Beat 3 [7.50s-11.25s]: Show the fold hinge structure and the side thickness of the stand. "
+        "keep charging stand base in frame. "
+        "Beat 4 [11.25s-15.00s]: Pull back to a complete product hold on the same tabletop. "
+        "The full charging stand, base, and upright phone remain visible. "
+        "Do not introduce a person or a hand. "
+        "Strict anti-morphing: Preserve the exact charging stand geometry from the reference image. "
+        f"{MODE_C_CHARGER_AUDIO} "
+        f"{aspect_txt}. Target runtime 15s. Segment {segment_index + 1} of {segment_count}."
     )
 
 
@@ -1687,6 +1778,8 @@ def _blackbox_variant_directives(
     """后台静默组装同场景成片指令；返回值仅供 API 调度，禁止回传前端展示。"""
     del model_label
     seconds = clamp_mode_c_duration(duration)
+    if _mode_c_is_charger_reference(product_name, filenames):
+        seconds = MODE_C_CHARGER_MVP_SECONDS
     segments = mode_c_segment_seconds(seconds)
     packs = []
     for code in ("A", "B", "C"):
@@ -1924,7 +2017,9 @@ def _submit_i2v_job(
         prepared, prepared_mime = _prepare_reference_bytes(image_bytes, mime)
         image_data_urls = [_image_to_data_url(prepared, prepared_mime)]
     model_lower = model_id.lower()
-    directive = _apply_mode_c_safety_gate(directive)
+    if "Beat 1 [0.00s-3.75s]" in (directive or ""):
+        duration = MODE_C_CHARGER_MVP_SECONDS
+    directive, negative_prompt = _apply_mode_c_safety_gate(directive, model_id)
     payload = {
         "model": model_id,
         "prompt": directive,
@@ -1932,6 +2027,9 @@ def _submit_i2v_job(
         "aspect_ratio": "9:16" if "竖屏" in aspect else "16:9",
         "resolution": _aicost_resolution(model_id),
     }
+    if negative_prompt:
+        payload["negative_prompt"] = negative_prompt
+    payload.update(_mode_c_audio_enable_fields(model_id))
     if "minimax" in model_lower or "hailuo" in model_lower or model_lower.startswith("h3") or "-h3" in model_lower:
         payload["reference_images"] = image_data_urls
     else:
@@ -2251,6 +2349,12 @@ def run_mode_c_pipeline(
     reference_images=None,
 ) -> dict:
     duration = clamp_mode_c_duration(duration)
+    early_names = [filename or ""]
+    for item in reference_images or []:
+        if isinstance(item, dict):
+            early_names.append(item.get("filename") or "")
+    if _mode_c_is_charger_reference(product_name, early_names):
+        duration = MODE_C_CHARGER_MVP_SECONDS
     shot_count = shot_count_for_duration(duration)
     model_profile = resolve_mode_c_model(model_label)
     refs = []
@@ -2433,6 +2537,9 @@ def _on_mode_c_demo_asset_change():
     loaded = load_mode_c_demo_asset(st.session_state.get("mode_c_demo_asset", MODE_C_DEMO_NONE))
     if loaded:
         st.session_state.mode_c_product_name = loaded["product_name"]
+        if _mode_c_is_charger_reference(loaded.get("product_name"), [loaded.get("filename")]):
+            st.session_state.mode_c_duration_preset = MODE_C_DURATION_PRESETS[0]
+            st.session_state.mode_c_duration_seconds = MODE_C_CHARGER_MVP_SECONDS
 
 
 def _sync_mode_c_model_id_from_select():
@@ -2445,12 +2552,33 @@ def _sync_mode_c_duration_from_preset():
     st.session_state.mode_c_duration_seconds = MODE_C_PRESET_SECONDS.get(preset, 15)
 
 
-def _apply_mode_c_safety_gate(directive: str) -> str:
-    """Mode C 提交前静默过合规闸，并把工业级负向约束写入后台指令。"""
+def _mode_c_supports_negative_prompt(model_id: str) -> bool:
+    """AICost POST /v1/videos 公开字段没有独立 negative_prompt。"""
+    del model_id
+    return False
+
+
+def _mode_c_audio_enable_fields(model_id: str) -> dict:
+    """只给文档写明可用布尔音频开关的型号打开声音。
+
+    统一接口里的 audio 默认是参考音频地址。H3 文档写明 audio 可传 true，且不要传 false。
+    enable_audio / has_audio 不在当前网关公开字段中，不向 Seedance / MUSE 提交。
+    """
+    model = (model_id or "").lower()
+    if "minimax" in model or "hailuo" in model or model.startswith("h3") or "-h3" in model:
+        return {"audio": True}
+    return {}
+
+
+def _apply_mode_c_safety_gate(directive: str, model_id: str = "") -> tuple:
+    """Mode C 提交前静默过合规闸。负向约束不再拼进长文本。"""
     gate = ContentSafetyGate()
     clean, _logs = gate.sanitize_prompt(directive or "")
-    negative = gate.get_defensive_negative_prompt()
-    return f"{clean} Avoid the following: {negative}."
+    if _mode_c_supports_negative_prompt(model_id):
+        return clean, MODE_C_SHORT_DEFENSE
+    if MODE_C_SHORT_DEFENSE not in clean:
+        clean = f"{clean} {MODE_C_SHORT_DEFENSE}".strip()
+    return clean, ""
 
 
 def render_pipeline_134_ui():
@@ -2820,8 +2948,16 @@ def render_mode_c_ui():
     duration = clamp_mode_c_duration(
         MODE_C_PRESET_SECONDS.get(st.session_state.mode_c_duration_preset, 15)
     )
+    charger_mvp = _mode_c_is_charger_reference(
+        product_name,
+        [item.get("filename") or "" for item in active_refs],
+    )
+    if charger_mvp:
+        duration = MODE_C_CHARGER_MVP_SECONDS
     n_variants = 2 if variant_label.startswith("生成 2") else 3
-    if duration > 30:
+    if charger_mvp:
+        timeline_text = "当前无线充样片锁定 15 秒四拍：底座全貌、磁吸与充电动画、转轴侧面、桌面定格"
+    elif duration > 30:
         timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
     else:
         timeline_text = f"当前 {duration} 秒将在参考图同一场景内按开场、功能、收束三段推进，产品始终留在画面里"
