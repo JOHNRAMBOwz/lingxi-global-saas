@@ -3,7 +3,7 @@
 
 无线充成片全程锁定参考图里的坐稳姿态。
 三段只换机位，手机不离开支架，也不再表演一次吸附。
-音轨保留商务底噪和讲解，第 4 秒写入轻柔充电提示音。
+音轨保留很轻的书房空气声和讲解，并写入短促充电提示音。底噪不再使用 46 Hz 嗡声。
 """
 
 from __future__ import annotations
@@ -39,7 +39,20 @@ AUDIO_RATE = 48000
 TARGET_PEAK_DB = -16.0
 PEAK_DB_MIN = -18.0
 PEAK_DB_MAX = -14.0
+HQ_VIDEO_ARGS = [
+    "-c:v", "libx264",
+    "-preset", "slow",
+    "-b:v", "11500k",
+    "-minrate", "11200k",
+    "-maxrate", "11800k",
+    "-bufsize", "23M",
+    "-pix_fmt", "yuv420p",
+]
 CHIME_AT = 4.0
+HERO_CHIME_AT = 1.5
+CHIME_PEAK_DB = -26.0
+BED_RMS_DB = -54.0
+BED_PEAK_MAX_DB = -50.0
 FINAL_NAME = "final_commercial_ad.mp4"
 
 SHOT1_PROMPT = (
@@ -224,43 +237,59 @@ def _peak_and_rms(samples: Sequence[float]) -> tuple:
     return peak, rms, peak_index
 
 
+def _scale_samples(samples: Sequence[float], target_peak_db: float) -> List[float]:
+    peak, _rms, _idx = _peak_and_rms(samples)
+    if peak <= 1e-9:
+        return [0.0 for _ in samples]
+    scale = _db_to_amp(target_peak_db) / peak
+    return [float(sample) * scale for sample in samples]
+
+
 def synthesize_chime_wav(path: Path, rate: int = AUDIO_RATE) -> Path:
-    """轻柔低频双音节充电提示音。"""
-    duration = 0.78
+    """短促清澈的 494 Hz 双音节充电提示音。峰值约 -26 dB。"""
+    duration = 0.62
     total = int(rate * duration)
     samples = []
     for index in range(total):
         t = index / float(rate)
         first = 0.0
-        if t < 0.34:
-            env = math.sin(math.pi * min(1.0, t / 0.34)) ** 1.4
+        if t < 0.22:
+            env = math.sin(math.pi * min(1.0, t / 0.22)) ** 1.35
             first = env * (
-                0.62 * math.sin(2.0 * math.pi * 392.0 * t)
-                + 0.22 * math.sin(2.0 * math.pi * 196.0 * t)
+                0.72 * math.sin(2.0 * math.pi * 493.9 * t)
+                + 0.18 * math.sin(2.0 * math.pi * 740.0 * t)
             )
         second = 0.0
-        local = t - 0.28
+        local = t - 0.20
         if local >= 0.0:
-            env = math.sin(math.pi * min(1.0, local / 0.46)) ** 1.3
+            env = math.sin(math.pi * min(1.0, local / 0.38)) ** 1.25
             second = env * (
-                0.58 * math.sin(2.0 * math.pi * 493.9 * local)
-                + 0.18 * math.sin(2.0 * math.pi * 246.9 * local)
+                0.64 * math.sin(2.0 * math.pi * 587.3 * local)
+                + 0.16 * math.sin(2.0 * math.pi * 880.0 * local)
             )
-        samples.append(0.42 * first + 0.38 * second)
+        samples.append(0.56 * first + 0.48 * second)
+    samples = _scale_samples(samples, CHIME_PEAK_DB)
     _write_wav(path, samples, rate)
     return path
 
 
 def synthesize_bed_wav(path: Path, duration: float = 15.0, rate: int = AUDIO_RATE) -> Path:
-    """低沉商务环境底噪。"""
+    """很轻的书房空气声。不含 46 Hz 嗡声，也不使用棕噪声。峰值不超过 -48 dB。"""
     total = int(round(duration * rate))
     rng = random.Random(15)
-    brown = 0.0
+    air = 0.0
     samples = []
-    for index in range(total):
-        brown = 0.985 * brown + 0.015 * (rng.random() * 2.0 - 1.0)
-        hum = 0.012 * math.sin(2.0 * math.pi * 46.0 * index / float(rate))
-        samples.append(brown * 0.22 + hum)
+    for _index in range(total):
+        white = rng.random() * 2.0 - 1.0
+        air = 0.82 * air + 0.18 * white
+        samples.append(air)
+    _peak, rms, _idx = _peak_and_rms(samples)
+    if rms > 1e-9:
+        samples = [sample * (_db_to_amp(BED_RMS_DB) / rms) for sample in samples]
+    peak, _rms, _idx = _peak_and_rms(samples)
+    peak_cap = _db_to_amp(BED_PEAK_MAX_DB)
+    if peak > peak_cap:
+        samples = [sample * (peak_cap / peak) for sample in samples]
     _write_wav(path, samples, rate)
     return path
 
@@ -393,7 +422,7 @@ def mix_voiceover_into_timeline(mix_wav: Path, voice_wav: Path, output_wav: Path
 
 
 def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = None) -> TimelineAudioSpec:
-    """生成轻柔充电提示音和底噪，并混合成时间线。峰值锁在 -16 dB。不写入吸附咔哒声。"""
+    """生成轻柔充电提示音和安静底噪。底噪保持在 -48 dB 以下，不把底噪抬到 -16 dB。"""
     spec = spec or TimelineAudioSpec()
     output_dir.mkdir(parents=True, exist_ok=True)
     chime_path = Path(spec.chime_wav) if spec.chime_wav else output_dir / "chime.wav"
@@ -404,7 +433,7 @@ def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = N
     _log(f"[audio] 已生成轻柔充电提示音 {chime_path}")
     if not bed_path.is_file():
         synthesize_bed_wav(bed_path, spec.duration)
-        _log(f"[audio] 已生成商务底噪 {bed_path}")
+        _log(f"[audio] 已生成安静书房底噪 {bed_path}")
 
     bed, rate = _read_wav(bed_path)
     chime, chime_rate = _read_wav(chime_path)
@@ -414,7 +443,7 @@ def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = N
     total = int(round(spec.duration * rate))
     mix = [0.0] * total
     for index in range(min(total, len(bed))):
-        mix[index] = bed[index] * 0.35
+        mix[index] = bed[index]
 
     def _stamp(source: Sequence[float], at_seconds: float, gain: float) -> None:
         start = int(round(at_seconds * rate))
@@ -423,13 +452,7 @@ def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = N
             if 0 <= dest < total:
                 mix[dest] += sample * gain
 
-    _stamp(chime, spec.chime_at, 0.85)
-
-    peak, _rms, peak_index = _peak_and_rms(mix)
-    target = _db_to_amp(TARGET_PEAK_DB)
-    if peak > 1e-9:
-        scale = target / peak
-        mix = [sample * scale for sample in mix]
+    _stamp(chime, spec.chime_at, 1.0)
     _write_wav(mix_path, mix, rate)
 
     peak, rms, peak_index = _peak_and_rms(mix)
@@ -621,8 +644,7 @@ class FFmpegAssembler:
                 "-an",
                 "-vf", vf,
                 "-frames:v", str(frame_count),
-                "-c:v", "libx264",
-                "-pix_fmt", "yuv420p",
+                *HQ_VIDEO_ARGS,
                 "-movflags", "+faststart",
                 str(dest),
             ],
@@ -664,7 +686,7 @@ class FFmpegAssembler:
                     self.ffmpeg,
                     [
                         "-f", "concat", "-safe", "0", "-i", str(list_path),
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+                        *HQ_VIDEO_ARGS, "-an",
                         "-movflags", "+faststart", str(output),
                     ],
                 )
@@ -701,8 +723,8 @@ class FFmpegAssembler:
             f"peak={metrics['peak_db']:.2f} dB, rms={metrics['rms_db']:.2f} dB, "
             f"peak_at={metrics['peak_at']:.3f}s"
         )
-        if not (PEAK_DB_MIN - 0.6 <= metrics["peak_db"] <= PEAK_DB_MAX + 0.6):
-            _log("[mux] AAC 后峰值偏离广播区间，按测量结果回修增益")
+        if metrics["peak_db"] > PEAK_DB_MAX + 0.6:
+            _log("[mux] AAC 后峰值过高，按测量结果回修增益")
             self._remux_with_gain(video, audio, final, metrics["peak_db"])
             metrics = measure_media_audio(final, self.ffmpeg)
             _log(
@@ -807,8 +829,7 @@ def _encode_frames(ffmpeg: str, frame_dir: Path, frame_count: int, output_path: 
             "-framerate", str(FPS),
             "-i", str(frame_dir / "frame_%04d.jpg"),
             "-frames:v", str(frame_count),
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
+            *HQ_VIDEO_ARGS,
             "-an",
             "-movflags", "+faststart",
             str(output_path),
