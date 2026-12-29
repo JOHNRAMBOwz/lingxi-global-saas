@@ -1566,7 +1566,7 @@ MODE_C_SHORT_DEFENSE = (
     "No human hands in frame, no deformed fingers, no floating random text, preserve original stand geometry."
 )
 MODE_C_CHARGER_AUDIO = (
-    "Audio directive: Clean mechanical magnetic snap click sound, subtle electronic charging chime, "
+    "Audio directive: no magnetic snap click. One subtle low dual-tone charging chime, "
     "quiet high-end ambient room tone, no dialogue."
 )
 
@@ -1727,12 +1727,12 @@ def _compile_mode_c_charger_directive(
     segment_count: int,
     filenames=None,
 ) -> str:
-    """无线充 15 秒四拍：底座全貌、磁吸充电、转轴侧面、桌面定格。"""
+    """无线充方案 A：全程坐稳，三段只换机位。"""
     camera = {
-        "A": "Variant A: open on the full upright charging stand with the base visible, then follow the four shots in order.",
-        "B": "Variant B: keep the charging stand base in frame, and use a small side angle on the hinge shot to show thickness.",
+        "A": "Variant A: open on the full upright charging stand with the base visible, then follow the three seated shots in order.",
+        "B": "Variant B: keep the charging stand base in frame, and use a three-quarter side angle on the hinge shot to show thickness.",
         "C": "Variant C: steady commercial framing of the same charging stand, with the base visible in every shot.",
-    }.get(variant_code, "Variant camera: keep the charging stand base in frame through all four shots.")
+    }.get(variant_code, "Variant camera: keep the charging stand base in frame through all three seated shots.")
     multi = ""
     if filenames and len([name for name in filenames if name]) > 1:
         multi = (
@@ -1741,7 +1741,7 @@ def _compile_mode_c_charger_directive(
         )
     return (
         "STRICT REQUIREMENT: Keep the exact physical charging stand shown in the reference image throughout the entire shot. "
-        "Preserve its exact stand geometry, magnetic ring, hinge, materials, and mounting hardware. "
+        "Preserve its exact stand geometry, hinge, materials, and mounting hardware. "
         "keep charging stand base in frame. "
         "Do NOT alter product shape. Do NOT add any imaginary logos or text. "
         "The subject is the charging stand. Do not crop the shot down to a phone edge. "
@@ -1750,16 +1750,15 @@ def _compile_mode_c_charger_directive(
         "Raw realistic commercial product video, natural practical lighting, crisp optical focus, honest material textures, "
         "real physical surface reflections. "
         f"Image-to-video of {en_name}. {camera}{multi} "
+        "The phone is already securely seated throughout the entire video. "
+        "Do not show an empty stand, a floating phone, or a second magnetic attach. "
         "One continuous same-scene progression, no hard cuts between unrelated locations. "
-        "Beat 1 [0.00s-3.75s]: Show the complete charging stand base and upright form. "
-        "The full stand stays readable. Do not tighten the frame until only a phone edge remains. "
-        "keep charging stand base in frame. "
-        "Beat 2 [3.75s-7.50s]: Close view of the rear magnetic ring and hinge metal texture. "
-        "The phone screen shows a subtle charging animation. keep charging stand base in frame. "
-        "Beat 3 [7.50s-11.25s]: Show the fold hinge structure and the side thickness of the stand. "
-        "keep charging stand base in frame. "
-        "Beat 4 [11.25s-15.00s]: Pull back to a complete product hold on the same tabletop. "
+        "Beat 1 [0.00s-3.50s]: Front push-in. The phone stays seated. Show the complete stand and base. "
+        "Beat 2 [3.50s-8.00s]: Three-quarter side view of the same seated product. Show hinge and thickness. "
+        "The phone does not detach. "
+        "Beat 3 [8.00s-15.00s]: Pull back to a centered front packshot. "
         "The full charging stand, base, and upright phone remain visible. "
+        "The lock screen stays the original 14:15 display. "
         "Do not introduce a person or a hand. "
         "Strict anti-morphing: Preserve the exact charging stand geometry from the reference image. "
         f"{MODE_C_CHARGER_AUDIO} "
@@ -3139,7 +3138,7 @@ def render_mode_c_ui():
         voice_note = "，并朗读产品讲解" if voiceover_enabled else "，只保留音效"
         timeline_text = (
             f"当前无线充按所选时长出片：{duration} 秒，{n_variants} 条。"
-            f"每条都是开场留出间隙、磁吸贴平、手机保持吸附后回到正面定格{voice_note}。第二张参考图作为侧面间隙图"
+            f"每条都是手机全程坐稳，只做正面推近、侧面展示、再回到正面定格{voice_note}。第二张参考图只补充侧面外形"
         )
     elif duration > 30:
         timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
