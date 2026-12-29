@@ -175,16 +175,15 @@ CHARGER_PROMPT_15S = (
     "Silent commercial product film, vertical 9:16, one continuous shot. "
     "Shot on 35mm cinema lens, natural commercial softbox lighting. "
     "Use this reference photo as the exact phone, charging stand, desk, laptop and bookshelf. "
-    "The phone stays firmly seated upright for the full duration. "
-    "Start on the same front view as the photo. "
-    "Make a slow cinematic move: gentle push-in, then a small arc of about 15 to 25 degrees toward a three-quarter front view, then ease back to the opening packshot. "
-    "Keep the lock screen facing camera and readable: 14:15, THURSDAY, December 23. "
-    "Keep the laptop clock as 14:16. "
-    "Show rich glass reflections, metallic beveled edges and oak wood grain. "
-    "Keep the complete stand and base inside the frame. "
-    "Do not turn to the back of the phone. "
-    "Do not invent a magnetic ring, charging halo, or extra screen graphic. "
-    "Do not crop to a single button. No hands. No grey screen."
+    "The phone stays firmly seated upright for the full 15 seconds. "
+    "0-3s: hold the opening front packshot, lock screen readable: 14:15, THURSDAY, December 23, laptop clock 14:16. "
+    "3-8s: camera trucks slowly to the right with cinematic parallax motion, background slides left relative to the phone, showing the phone side thickness in a three-quarter front view. "
+    "8-12s: hold that slight three-quarter front view, complete stand and base stay fully inside the frame with ample headroom. "
+    "12-15s: ease back smoothly to the opening packshot, laptop clock 14:16 visible again. "
+    "Keep the lock screen facing camera and readable throughout. "
+    "Strictly: Do not stay frozen on the still photo. Do not only push in. Do not zoom in too close to crop the base. "
+    "Do not turn to the back of the phone. Do not invent a magnetic ring, charging halo, or extra screen graphic. "
+    "No hands. No grey screen."
 )
 
 
@@ -205,11 +204,19 @@ def is_mode_c_charger_product(product_name: str = "", category: str = "", image_
 
 
 def build_mode_c_charger_prompt(duration: int = 15) -> str:
-    """无线充小弧线定型稿。15 秒使用复盘第八节原文。"""
+    """无线充时序平移视差定型稿。15 秒使用复盘第八节原文。"""
     seconds = normalize_mode_c_duration(duration)
     if seconds == 15:
         return CHARGER_PROMPT_15S
-    return CHARGER_PROMPT_15S.replace("for the full duration", f"for the full {seconds} seconds")
+    hold_end = max(2, int(round(seconds * 0.20)))
+    truck_end = max(hold_end + 2, int(round(seconds * 0.53)))
+    side_end = max(truck_end + 2, int(round(seconds * 0.80)))
+    prompt = CHARGER_PROMPT_15S.replace("for the full 15 seconds", f"for the full {seconds} seconds")
+    prompt = prompt.replace("0-3s:", f"0-{hold_end}s:")
+    prompt = prompt.replace("3-8s:", f"{hold_end}-{truck_end}s:")
+    prompt = prompt.replace("8-12s:", f"{truck_end}-{side_end}s:")
+    prompt = prompt.replace("12-15s:", f"{side_end}-{seconds}s:")
+    return prompt
 
 
 def compile_hero_prompt(
