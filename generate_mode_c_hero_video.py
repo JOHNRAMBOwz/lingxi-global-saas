@@ -3,13 +3,14 @@
 
 任意商品只提交一次视频生成，使用一张参考图。
 产品全程留在原场景中，不再拆成多段再拼接。
-音轨只保留商务底噪和英文讲解，峰值锁在 -16 dB。
+音轨保留很轻的书房空气声和英文讲解。无线充在 1.5 秒写入充电提示音。峰值由讲解锁在 -16 dB。
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,14 +24,17 @@ from PIL import Image
 from multishot_ad_engine import (
     AUDIO_RATE,
     PEAK_DB_MAX,
-    PEAK_DB_MIN,
     TARGET_PEAK_DB,
     detect_ffmpeg,
     measure_media_audio,
     mix_voiceover_into_timeline,
     probe_video_duration,
     synthesize_bed_wav,
+    synthesize_chime_wav,
     synthesize_voiceover_wav,
+    BED_PEAK_MAX_DB,
+    CHIME_PEAK_DB,
+    HERO_CHIME_AT,
     _amp_to_db,
     _db_to_amp,
     _peak_and_rms,
@@ -51,6 +55,17 @@ ALLOWED_SECONDS = (10, 15, 30)
 FINAL_NAME = "final_commercial_ad.mp4"
 PROMPT_CHAR_MIN = 480
 PROMPT_CHAR_MAX = 1200
+TARGET_TOTAL_BITRATE_MIN = 11_000_000
+TARGET_TOTAL_BITRATE_MAX = 12_500_000
+HQ_VIDEO_ARGS = [
+    "-c:v", "libx264",
+    "-preset", "slow",
+    "-b:v", "11500k",
+    "-minrate", "11200k",
+    "-maxrate", "11800k",
+    "-bufsize", "23M",
+    "-pix_fmt", "yuv420p",
+]
 VOICE_WORD_RANGES = {
     10: (15, 18),
     15: (22, 26),
@@ -155,13 +170,55 @@ def build_mode_c_generic_prompt(
     return prompt
 
 
+CHARGER_PROMPT_15S = (
+    "Silent commercial product film, vertical 9:16, one continuous shot. "
+    "Shot on 35mm cinema lens, crisp optical focus, natural commercial softbox lighting. "
+    "Use this reference photo as the exact phone, charging stand, desk, laptop and bookshelf. "
+    "The phone stays firmly seated upright on the stand for the full 15 seconds. "
+    "Hold a stable front commercial view, complete stand and base stay fully inside the frame with ample headroom. "
+    "The phone screen STAYS CONSTANTLY LIT throughout the entire film. "
+    "Keep the original lock screen sharply readable: 14:15, THURSDAY, December 23, with the dark wallpaper. "
+    "Keep the laptop clock as the large 14:16 from the photo. "
+    "Camera moves only a few degrees with subtle organic breathing motion, maintaining a stable front hero packshot. "
+    "Glass reflections, beveled metal edges, and oak wood grain are razor-sharp and photographic. "
+    "Strictly no grey turned-off screen, no hands, no extra text, no camera zooming too close."
+)
+
+
+def is_mode_c_charger_product(product_name: str = "", category: str = "", image_path: str = "") -> bool:
+    blob = f"{product_name} {category} {image_path}".lower()
+    tokens = (
+        "mode_c_demo_charger",
+        "无线充",
+        "charging station",
+        "charging stand",
+        "wireless charg",
+        "magnetic charg",
+        "magsafe",
+        "3-in-1 charg",
+        "3 in 1 charg",
+    )
+    return any(token in blob for token in tokens)
+
+
+def build_mode_c_charger_prompt(duration: int = 15) -> str:
+    """无线充正面常亮定型稿。15 秒使用复盘推荐原文。"""
+    seconds = normalize_mode_c_duration(duration)
+    if seconds == 15:
+        return CHARGER_PROMPT_15S
+    return CHARGER_PROMPT_15S.replace("full 15 seconds", f"full {seconds} seconds")
+
+
 def compile_hero_prompt(
     product_name: str = "",
     category: str = "",
     selling_points: str = "",
     duration: int = 15,
+    image_path: str = "",
 ) -> str:
-    """兼容旧入口。默认按通用模具编译。"""
+    """无线充走正面常亮定型稿，其它商品仍走通用模具。"""
+    if is_mode_c_charger_product(product_name, category, image_path):
+        return build_mode_c_charger_prompt(duration)
     return build_mode_c_generic_prompt(product_name, category, selling_points, duration)
 
 
@@ -415,8 +472,7 @@ def _simulate_continuous_clip(image_path: Path, output_path: Path, ffmpeg: str, 
                 "-framerate", str(FPS),
                 "-i", str(frame_dir / "frame_%04d.jpg"),
                 "-frames:v", str(frame_count),
-                "-c:v", "libx264",
-                "-pix_fmt", "yuv420p",
+                *HQ_VIDEO_ARGS,
                 "-an",
                 "-movflags", "+faststart",
                 str(output_path),
@@ -426,9 +482,87 @@ def _simulate_continuous_clip(image_path: Path, output_path: Path, ffmpeg: str, 
     return output_path
 
 
+def probe_video_info(source: Path, ffmpeg: str) -> dict:
+    """读取接口原片的编码、尺寸、帧率和视频码率。"""
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(source)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    text = (result.stderr or "") + (result.stdout or "")
+    duration = probe_video_duration(source, ffmpeg)
+    video_line = ""
+    for line in text.splitlines():
+        if "Video:" in line:
+            video_line = line
+            break
+    codec = ""
+    pix_fmt = ""
+    width = 0
+    height = 0
+    fps = 0.0
+    bitrate_kbps = 0.0
+    if video_line:
+        codec_match = re.search(r"Video:\s*([A-Za-z0-9_]+)", video_line)
+        pix_match = re.search(r"\b(yuv[a-z0-9]+)", video_line)
+        size_match = re.search(r"(\d{2,5})x(\d{2,5})", video_line)
+        fps_match = re.search(r"(\d+(?:\.\d+)?)\s*fps", video_line)
+        rate_match = re.search(r"(\d+(?:\.\d+)?)\s*kb/s", video_line)
+        codec = codec_match.group(1).lower() if codec_match else ""
+        pix_fmt = pix_match.group(1).lower() if pix_match else ""
+        if size_match:
+            width = int(size_match.group(1))
+            height = int(size_match.group(2))
+        if fps_match:
+            fps = float(fps_match.group(1))
+        if rate_match:
+            bitrate_kbps = float(rate_match.group(1))
+    return {
+        "duration": duration,
+        "codec": codec,
+        "pix_fmt": pix_fmt,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "video_bitrate_kbps": bitrate_kbps,
+    }
+
+
+def _source_can_copy(info: dict, film_seconds: float) -> bool:
+    """原片已经是交付规格，并且视频码率足以保住 11 Mbps 以上时，直接拷贝。"""
+    return (
+        info.get("codec") == "h264"
+        and info.get("pix_fmt") == "yuv420p"
+        and int(info.get("width") or 0) == FRAME_W
+        and int(info.get("height") or 0) == FRAME_H
+        and abs(float(info.get("fps") or 0.0) - float(FPS)) <= 0.05
+        and float(info.get("duration") or 0.0) + 0.02 >= float(film_seconds)
+        and float(info.get("video_bitrate_kbps") or 0.0) >= 11000.0
+    )
+
+
 def normalize_single_video(source: Path, dest: Path, ffmpeg: str, film_seconds: float = FILM_SECONDS) -> Path:
-    """把单条成片规范到目标时长和 720x1280。这里只处理这一条视频，不做多段拼接。"""
+    """规范到 720x1280。能保留接口原片时直接 copy，必须重编码时用高码率参数。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    info = probe_video_info(source, ffmpeg)
+    if _source_can_copy(info, film_seconds):
+        _run_ffmpeg(
+            ffmpeg,
+            [
+                "-i", str(source),
+                "-an",
+                "-c:v", "copy",
+                "-movflags", "+faststart",
+                str(dest),
+            ],
+        )
+        _log(
+            "[normalize] 原片已符合交付规格，视频流直接 copy: "
+            f"{info['video_bitrate_kbps']:.0f} kb/s -> {dest}"
+        )
+        return dest
+
     vf = (
         f"scale={FRAME_W}:{FRAME_H}:force_original_aspect_ratio=increase,"
         f"crop={FRAME_W}:{FRAME_H},fps={FPS},setsar=1"
@@ -440,18 +574,26 @@ def normalize_single_video(source: Path, dest: Path, ffmpeg: str, film_seconds: 
             "-an",
             "-vf", vf,
             "-t", f"{film_seconds:.3f}",
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
+            *HQ_VIDEO_ARGS,
             "-movflags", "+faststart",
             str(dest),
         ],
     )
-    _log(f"[normalize] 单条视频已规范 -> {dest}")
+    _log(
+        "[normalize] 原片需要重编码，已按 11.5M / slow 输出: "
+        f"source={info['width']}x{info['height']} {info['video_bitrate_kbps']:.0f} kb/s -> {dest}"
+    )
     return dest
 
 
-def build_room_voice_mix(output_dir: Path, voiceover_text: str, ffmpeg: str, film_seconds: float = FILM_SECONDS) -> Path:
-    """底噪加可选讲解，不写入吸附声或提示音。峰值锁在 -16 dB。"""
+def build_room_voice_mix(
+    output_dir: Path,
+    voiceover_text: str,
+    ffmpeg: str,
+    film_seconds: float = FILM_SECONDS,
+    chime_at: Optional[float] = None,
+) -> Path:
+    """安静底噪加讲解。无线充在指定时刻写入 -26 dB 充电提示音。不把底噪抬到 -16 dB。"""
     bed_path = output_dir / "room_bed.wav"
     mix_path = output_dir / "timeline_mix.wav"
     synthesize_bed_wav(bed_path, film_seconds)
@@ -459,25 +601,53 @@ def build_room_voice_mix(output_dir: Path, voiceover_text: str, ffmpeg: str, fil
     total = int(round(film_seconds * rate))
     mix = [0.0] * total
     for index in range(min(total, len(bed))):
-        mix[index] = bed[index] * 0.35
-    peak, _rms, _idx = _peak_and_rms(mix)
-    if peak > 1e-9:
-        scale = _db_to_amp(TARGET_PEAK_DB) / peak
-        mix = [sample * scale for sample in mix]
+        mix[index] = bed[index]
+    bed_peak, bed_rms, _bed_idx = _peak_and_rms(mix)
+    if _amp_to_db(bed_peak) > -48.0:
+        raise RuntimeError(f"底噪峰值没有降到 -48 dB 以下: {_amp_to_db(bed_peak):.2f}")
     _write_wav(mix_path, mix, rate)
+    _log(
+        "[audio] 安静底噪: "
+        f"peak={_amp_to_db(bed_peak):.2f} dB, rms={_amp_to_db(bed_rms):.2f} dB"
+    )
+
     spoken = (voiceover_text or "").strip()
-    if not spoken:
-        peak, rms, peak_index = _peak_and_rms(mix)
-        _log(
-            "[audio] 仅底噪: "
-            f"peak={_amp_to_db(peak):.2f} dB @ {peak_index / float(rate):.3f}s, rms={_amp_to_db(rms):.2f} dB"
-        )
-        return mix_path
-    voice_wav = synthesize_voiceover_wav(spoken, output_dir, ffmpeg)
-    voiced = output_dir / "timeline_voice_mix.wav"
-    mix_voiceover_into_timeline(mix_path, voice_wav, voiced, film_seconds)
-    _log(f"[voice] 讲解: {spoken}")
-    return voiced
+    voiced_path = mix_path
+    if spoken:
+        voice_wav = synthesize_voiceover_wav(spoken, output_dir, ffmpeg)
+        voiced_path = output_dir / "timeline_voice_mix.wav"
+        mix_voiceover_into_timeline(mix_path, voice_wav, voiced_path, film_seconds)
+        _log(f"[voice] 讲解: {spoken}")
+
+    if chime_at is None:
+        return voiced_path
+
+    timeline, rate = _read_wav(voiced_path)
+    if len(timeline) < total:
+        timeline = timeline + [0.0] * (total - len(timeline))
+    chime_path = output_dir / "chime.wav"
+    synthesize_chime_wav(chime_path, rate)
+    chime, chime_rate = _read_wav(chime_path)
+    if chime_rate != rate:
+        raise RuntimeError("充电提示音采样率与时间线不一致")
+    start = int(round(float(chime_at) * rate))
+    for offset, sample in enumerate(chime):
+        dest = start + offset
+        if 0 <= dest < total:
+            timeline[dest] += sample
+    peak, rms, peak_index = _peak_and_rms(timeline)
+    if spoken and peak > _db_to_amp(TARGET_PEAK_DB):
+        scale = _db_to_amp(TARGET_PEAK_DB) / peak
+        timeline = [sample * scale for sample in timeline]
+        peak, rms, peak_index = _peak_and_rms(timeline)
+    final_mix = output_dir / "timeline_chime_mix.wav"
+    _write_wav(final_mix, timeline[:total], rate)
+    _log(
+        "[audio] 充电提示音已写入: "
+        f"chime={float(chime_at):.3f}s, chime_peak={CHIME_PEAK_DB:.1f} dB, "
+        f"peak={_amp_to_db(peak):.2f} dB @ {peak_index / float(rate):.3f}s, rms={_amp_to_db(rms):.2f} dB"
+    )
+    return final_mix
 
 
 def mux_audio(video_path: Path, audio_path: Path, final_path: Path, ffmpeg: str) -> Path:
@@ -502,7 +672,7 @@ def mux_audio(video_path: Path, audio_path: Path, final_path: Path, ffmpeg: str)
         "[mux] 成片音轨: "
         f"peak={metrics['peak_db']:.2f} dB, rms={metrics['rms_db']:.2f} dB, peak_at={metrics['peak_at']:.3f}s"
     )
-    if not (PEAK_DB_MIN - 0.6 <= metrics["peak_db"] <= PEAK_DB_MAX + 0.6):
+    if metrics["peak_db"] > PEAK_DB_MAX + 0.6:
         delta = TARGET_PEAK_DB - float(metrics["peak_db"])
         repaired = final_path.with_name(final_path.stem + "_gain.mp4")
         _run_ffmpeg(
@@ -527,7 +697,23 @@ def mux_audio(video_path: Path, audio_path: Path, final_path: Path, ffmpeg: str)
             "[mux] 回修后音轨: "
             f"peak={metrics['peak_db']:.2f} dB, rms={metrics['rms_db']:.2f} dB"
         )
+    total_bitrate = _probe_total_bitrate(final_path, ffmpeg)
+    _log(f"[mux] 成片总码率: {total_bitrate / 1_000_000:.2f} Mbps")
     return final_path
+
+
+def _probe_total_bitrate(media_path: Path, ffmpeg: str) -> float:
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(media_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    text = (result.stderr or "") + (result.stdout or "")
+    match = re.search(r"Duration:.*?bitrate:\s*(\d+)\s*kb/s", text, re.S)
+    if not match:
+        return 0.0
+    return float(match.group(1)) * 1000.0
 
 
 def generate_mode_c_hero_video(
@@ -561,8 +747,9 @@ def generate_mode_c_hero_video(
     if not simulate and not key:
         raise RuntimeError("真实渲染需要 API Key")
 
+    charger = is_mode_c_charger_product(product_name, category, str(primary))
     prompt_info = prompt_report(
-        build_mode_c_generic_prompt(product_name, category, selling_points, int(film_seconds))
+        compile_hero_prompt(product_name, category, selling_points, int(film_seconds), str(primary))
     )
     if not prompt_info["within_range"]:
         raise RuntimeError(f"提示词不合格: {prompt_info}")
@@ -596,7 +783,8 @@ def generate_mode_c_hero_video(
         )
 
     normalize_single_video(raw_path, silent_path, ffmpeg, film_seconds)
-    audio_path = build_room_voice_mix(out_dir, spoken, ffmpeg, film_seconds)
+    chime_at = HERO_CHIME_AT if charger else None
+    audio_path = build_room_voice_mix(out_dir, spoken, ffmpeg, film_seconds, chime_at=chime_at)
     final_path = out_dir / FINAL_NAME
     mux_audio(silent_path, audio_path, final_path, ffmpeg)
 
@@ -621,7 +809,7 @@ def generate_mode_c_hero_video(
         "concat": False,
         "shot_count": 1,
         "snap_at": None,
-        "chime_at": None,
+        "chime_at": chime_at,
         "plan": f"continuous-{int(film_seconds)}s-hero",
         "video_duration": video_duration,
         "audio": {key: value for key, value in audio_metrics.items() if key != "samples"},
