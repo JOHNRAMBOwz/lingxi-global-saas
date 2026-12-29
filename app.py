@@ -1476,15 +1476,16 @@ def fetch_aicost_gateway_models(api_key: str) -> dict:
 
 
 MODE_C_DURATION_PRESETS = [
-    "🎬 15 秒短视频高投产广告 (TikTok/Reels 黄金投放周期)",
-    "🎬 30 秒深度种草商业全案 (独立站/亚马逊产品解说)",
-    "🎬 60 秒长视频全流程全案 (多段时序分镜级联)",
+    "15秒（旗舰带货 · 推荐 · 完播率最高）",
+    "10秒（极速钩子 · 高奢氛围特写）",
+    "30秒（品牌展厅 · 亚马逊/独立站详情页）",
 ]
 MODE_C_PRESET_SECONDS = {
     MODE_C_DURATION_PRESETS[0]: 15,
-    MODE_C_DURATION_PRESETS[1]: 30,
-    MODE_C_DURATION_PRESETS[2]: 60,
+    MODE_C_DURATION_PRESETS[1]: 10,
+    MODE_C_DURATION_PRESETS[2]: 30,
 }
+MODE_C_ALLOWED_SECONDS = (10, 15, 30)
 MODE_C_MAX_REFERENCE_IMAGES = 8
 MODE_C_SINGLE_PASS_SECONDS = 30
 
@@ -1507,15 +1508,14 @@ def _product_en_token(product_name: str) -> str:
 
 
 def clamp_mode_c_duration(duration: int) -> int:
+    """只接受 10 / 15 / 30 秒。其它时长一律回到默认 15 秒。"""
     try:
         value = int(duration or 15)
     except (TypeError, ValueError):
         value = 15
-    if value <= 15:
-        return 15
-    if value <= 30:
-        return 30
-    return 60
+    if value in MODE_C_ALLOWED_SECONDS:
+        return value
+    return 15
 
 
 def shot_count_for_duration(duration: int) -> int:
@@ -1778,25 +1778,27 @@ def run_mode_c_industrial_charger_pipeline(
     variant="A",
     voiceover_text="",
     product_name="",
+    category="",
+    selling_points="",
 ) -> str:
-    """模式 C 无线充一键装配入口。分镜 Prompt 只在后台使用，不回传客户页。"""
-    from multishot_ad_engine import run_industrial_charging_station_pipeline
+    """模式 C 单镜头 15 秒入口。提示词只在后台使用，不回传客户页。"""
+    from generate_mode_c_hero_video import run_mode_c_industrial_charger_pipeline as run_hero
 
-    kwargs = {
-        "side_gap_image_path": side_gap_image_path,
-        "api_key": api_key,
-        "output_dir": output_dir,
-        "simulate": simulate,
-        "duration": duration,
-        "variant": variant,
-        "voiceover_text": voiceover_text,
-        "product_name": product_name,
-    }
-    if endpoint:
-        kwargs["endpoint"] = endpoint
-    if model_id:
-        kwargs["model_id"] = model_id
-    return run_industrial_charging_station_pipeline(primary_image_path, **kwargs)
+    return run_hero(
+        primary_image_path,
+        side_gap_image_path=side_gap_image_path,
+        api_key=api_key,
+        output_dir=output_dir,
+        endpoint=endpoint or "https://www.aicost.me/v1",
+        model_id=model_id or "seedance-2.5",
+        simulate=simulate,
+        duration=duration,
+        variant=variant,
+        voiceover_text=voiceover_text,
+        product_name=product_name,
+        category=category,
+        selling_points=selling_points,
+    )
 
 
 def _mode_c_ref_suffix(filename: str, mime: str) -> str:
@@ -1822,14 +1824,16 @@ def _run_mode_c_charger_industrial_pack(
     n_variants: int = 1,
     voiceover_enabled: bool = False,
     voiceover_script: str = "",
+    category: str = "",
+    selling_points: str = "",
     progress_cb=None,
 ) -> dict:
-    """无线充客户成片改走三分镜装配线。页面只拿回成片，不展示分镜 Prompt。"""
-    from multishot_ad_engine import default_charger_voiceover, normalize_charger_duration
+    """任意商品客户成片走单镜头 15 秒连续生成。页面只拿回成片，不展示提示词。"""
+    from generate_mode_c_hero_video import build_mode_c_voiceover, normalize_mode_c_duration
 
     model_profile = resolve_mode_c_model(model_label)
     use_live = bool(_clean_gateway_input(endpoint) and _clean_gateway_input(api_key))
-    duration = normalize_charger_duration(duration)
+    duration = normalize_mode_c_duration(duration)
     variant_codes = ["A", "B", "C"][: max(1, min(3, int(n_variants or 1)))]
     work = tempfile.mkdtemp(prefix="mode_c_industrial_")
     logs = []
@@ -1839,25 +1843,21 @@ def _run_mode_c_charger_industrial_pack(
         primary_path = os.path.join(work, "primary" + _mode_c_ref_suffix(primary.get("filename") or "", primary.get("mime") or ""))
         with open(primary_path, "wb") as handle:
             handle.write(primary.get("bytes") or b"")
-        side_path = None
-        if len(refs) > 1 and refs[1].get("bytes"):
-            side = refs[1]
-            side_path = os.path.join(work, "side_gap" + _mode_c_ref_suffix(side.get("filename") or "", side.get("mime") or ""))
-            with open(side_path, "wb") as handle:
-                handle.write(side.get("bytes") or b"")
         custom_script = (voiceover_script or "").strip()
-        default_a = default_charger_voiceover(product_name, duration, "A")
+        default_a = build_mode_c_voiceover(product_name, category, selling_points, "A", duration)
         use_custom = bool(voiceover_enabled and custom_script and custom_script != default_a)
         for index, code in enumerate(variant_codes):
             if progress_cb:
                 progress_cb(index / float(len(variant_codes)))
             spoken = ""
             if voiceover_enabled:
-                spoken = custom_script if use_custom else default_charger_voiceover(product_name, duration, code)
+                spoken = custom_script if use_custom else build_mode_c_voiceover(
+                    product_name, category, selling_points, code, duration
+                )
             try:
                 final_path = run_mode_c_industrial_charger_pipeline(
                     primary_path,
-                    side_gap_image_path=side_path,
+                    side_gap_image_path=None,
                     api_key=_clean_gateway_input(api_key) if use_live else None,
                     output_dir=os.path.join(work, f"out_{code}"),
                     endpoint=_clean_gateway_input(endpoint) or MODE_C_DEFAULT_ENDPOINT,
@@ -1867,12 +1867,14 @@ def _run_mode_c_charger_industrial_pack(
                     variant=code,
                     voiceover_text=spoken,
                     product_name=product_name,
+                    category=category,
+                    selling_points=selling_points,
                 )
                 with open(final_path, "rb") as handle:
                     video_bytes = handle.read()
                 results.append({
                     "code": code,
-                    "label": f"工业装配成片 {code}",
+                    "label": f"连续成片 {code}",
                     "video_bytes": video_bytes,
                     "video_url": "",
                     "public_url": "",
@@ -1886,7 +1888,7 @@ def _run_mode_c_charger_industrial_pack(
                     raise
                 results.append({
                     "code": code,
-                    "label": f"工业装配成片 {code}",
+                    "label": f"连续成片 {code}",
                     "video_bytes": b"",
                     "video_url": "",
                     "public_url": "",
@@ -1903,7 +1905,7 @@ def _run_mode_c_charger_industrial_pack(
             "live_ok": live_ok,
             "product_name": product_name,
             "duration": duration,
-            "shot_count": 3,
+            "shot_count": 1,
             "aspect": aspect,
             "model": model_profile.get("label") or model_label,
             "gateway_logs": logs,
@@ -2494,6 +2496,8 @@ def run_mode_c_pipeline(
     reference_images=None,
     voiceover_enabled: bool = False,
     voiceover_script: str = "",
+    category: str = "",
+    selling_points: str = "",
 ) -> dict:
     duration = clamp_mode_c_duration(duration)
     early_names = [filename or ""]
@@ -2520,20 +2524,21 @@ def run_mode_c_pipeline(
     filename = refs[0]["filename"] or filename
     mime = refs[0]["mime"] or _guess_mime(filename)
     filenames = [item.get("filename") or "" for item in refs]
-    if _mode_c_is_charger_reference(product_name, filenames):
-        return _run_mode_c_charger_industrial_pack(
-            refs,
-            product_name,
-            aspect,
-            endpoint,
-            api_key,
-            model_label,
-            duration=duration,
-            n_variants=n_variants,
-            voiceover_enabled=voiceover_enabled,
-            voiceover_script=voiceover_script,
-            progress_cb=progress_cb,
-        )
+    return _run_mode_c_charger_industrial_pack(
+        refs,
+        product_name,
+        aspect,
+        endpoint,
+        api_key,
+        model_label,
+        duration=duration,
+        n_variants=n_variants,
+        voiceover_enabled=voiceover_enabled,
+        voiceover_script=voiceover_script,
+        category=category,
+        selling_points=selling_points,
+        progress_cb=progress_cb,
+    )
     directives = _blackbox_variant_directives(
         product_name,
         duration,
@@ -2696,8 +2701,14 @@ def _on_mode_c_demo_asset_change():
     loaded = load_mode_c_demo_asset(st.session_state.get("mode_c_demo_asset", MODE_C_DEMO_NONE))
     if loaded:
         st.session_state.mode_c_product_name = loaded["product_name"]
-        if _mode_c_is_charger_reference(loaded.get("product_name"), [loaded.get("filename")]):
-            st.session_state.mode_c_voiceover_enabled = True
+        st.session_state.mode_c_voiceover_enabled = True
+        filename = loaded.get("filename") or ""
+        if "beauty" in filename or "curler" in filename:
+            st.session_state.mode_c_category = "美妆护肤"
+        elif "speaker" in filename:
+            st.session_state.mode_c_category = "户外车载"
+        else:
+            st.session_state.mode_c_category = "3C数码"
 
 
 def _sync_mode_c_model_id_from_select():
@@ -2905,7 +2916,7 @@ def render_pipeline_134_ui():
 def render_mode_c_ui():
     st.markdown("#### ✨ 模式 C · 多模态黑盒全自动成片流水线")
     st.caption(
-        "Blackbox Auto-Video Agent · 全矩阵 18 个独立商用视频版本 · 15 / 30 / 60 秒同场景成片 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
+        "Blackbox Auto-Video Agent · 任意商品一张参考图 · 10 / 15 / 30 秒标准档 · 默认 15 秒 · 前端隐藏编译指令 · 并发输出 2–3 条成片"
     )
 
     if st.session_state.get("mode_c_duration_preset") not in MODE_C_DURATION_PRESETS:
@@ -3030,7 +3041,7 @@ def render_mode_c_ui():
             type=["png", "jpg", "jpeg", "webp"],
             accept_multiple_files=True,
             key="mode_c_uploader",
-            help=f"可同时上传 1 到 {MODE_C_MAX_REFERENCE_IMAGES} 张同一实物的多角度真实照片。建议正面、侧面、背面、按键特写和吸盘图。",
+            help="上传一张商品实拍即可。连续成片使用第一张参考图，产品全程留在原场景中。",
         )
         uploaded_list = list(uploaded_files or [])
         if len(uploaded_list) > MODE_C_MAX_REFERENCE_IMAGES:
@@ -3075,7 +3086,7 @@ def render_mode_c_ui():
             )
         else:
             st.info(
-                f"请上传 1 到 {MODE_C_MAX_REFERENCE_IMAGES} 张同一实物的 PNG / JPG / WEBP 产品图，或上方一键载入 4K 商业测试资产。建议上传正面、侧面、背面、按键特写和吸盘图。"
+                "请上传一张 PNG / JPG / WEBP 商品图，或上方一键载入商业测试资产。水杯、香水、音箱、手表都可以。"
             )
 
     with right:
@@ -3083,12 +3094,24 @@ def render_mode_c_ui():
             "产品名称与型号",
             key="mode_c_product_name",
         )
-        st.radio(
+        category = st.selectbox(
+            "商品类目",
+            ["3C数码", "美妆护肤", "居家生活", "户外车载"],
+            key="mode_c_category",
+        )
+        selling_points = st.text_input(
+            "卖点（选填）",
+            key="mode_c_selling_points",
+            placeholder="English selling points work best, for example: lightweight daily carry",
+            help="选填。英文卖点会进入后台成片指令和默认讲解。中文卖点不会直接写进英文提示词。",
+        )
+        st.selectbox(
             "目标成片时长",
             MODE_C_DURATION_PRESETS,
             key="mode_c_duration_preset",
             on_change=_sync_mode_c_duration_from_preset,
         )
+        st.caption("💡 算法提示：TikTok / Reels 官方推荐 15 秒黄金带货周期，完播转化率达长视频的 3 倍以上。")
         aspect = st.radio(
             "画幅比例",
             ["9:16 竖屏 (TikTok/Reels)", "16:9 横屏 (YouTube/独立站)"],
@@ -3106,44 +3129,33 @@ def render_mode_c_ui():
     duration = clamp_mode_c_duration(
         MODE_C_PRESET_SECONDS.get(st.session_state.mode_c_duration_preset, 15)
     )
-    charger_mvp = _mode_c_is_charger_reference(
-        product_name,
-        [item.get("filename") or "" for item in active_refs],
-    )
     n_variants = 2 if variant_label.startswith("生成 2") else 3
-    voiceover_enabled = False
-    voiceover_script = ""
-    if charger_mvp:
-        from multishot_ad_engine import default_charger_voiceover
+    from generate_mode_c_hero_video import build_mode_c_voiceover
 
-        if "mode_c_voiceover_enabled" not in st.session_state:
-            st.session_state.mode_c_voiceover_enabled = True
-        voiceover_enabled = st.checkbox(
-            "加入产品讲解 / Add product narration",
-            key="mode_c_voiceover_enabled",
-        )
-        auto_script = default_charger_voiceover(product_name, duration, "A")
-        previous_auto = st.session_state.get("mode_c_voiceover_auto", "")
-        current_script = st.session_state.get("mode_c_voiceover_script", "")
-        if (not current_script) or current_script == previous_auto:
-            st.session_state.mode_c_voiceover_script = auto_script
-        st.session_state.mode_c_voiceover_auto = auto_script
-        voiceover_script = st.text_area(
-            "产品讲解稿 / Narration script",
-            key="mode_c_voiceover_script",
-            height=110,
-            disabled=not voiceover_enabled,
-            help="默认按当前时长自动写英文讲解。改过的稿会用于每一条成片。关掉开关后只保留音效，不朗读。",
-        )
-        voice_note = "，并朗读产品讲解" if voiceover_enabled else "，只保留音效"
-        timeline_text = (
-            f"当前无线充按所选时长出片：{duration} 秒，{n_variants} 条。"
-            f"每条都是手机全程坐稳，只做正面推近、侧面展示、再回到正面定格{voice_note}。第二张参考图只补充侧面外形"
-        )
-    elif duration > 30:
-        timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
-    else:
-        timeline_text = f"当前 {duration} 秒将在参考图同一场景内按开场、功能、收束三段推进，产品始终留在画面里"
+    if "mode_c_voiceover_enabled" not in st.session_state:
+        st.session_state.mode_c_voiceover_enabled = True
+    voiceover_enabled = st.checkbox(
+        "加入产品讲解 / Add product narration",
+        key="mode_c_voiceover_enabled",
+    )
+    auto_script = build_mode_c_voiceover(product_name, category, selling_points, "A", duration)
+    previous_auto = st.session_state.get("mode_c_voiceover_auto", "")
+    current_script = st.session_state.get("mode_c_voiceover_script", "")
+    if (not current_script) or current_script == previous_auto:
+        st.session_state.mode_c_voiceover_script = auto_script
+    st.session_state.mode_c_voiceover_auto = auto_script
+    voiceover_script = st.text_area(
+        "产品讲解稿 / Narration script",
+        key="mode_c_voiceover_script",
+        height=110,
+        disabled=not voiceover_enabled,
+        help="默认按产品名称和当前时长档位自动写英文讲解。改过的稿会用于每一条成片。关掉开关后只保留音效，不朗读。",
+    )
+    voice_note = "，并朗读产品讲解" if voiceover_enabled else "，只保留音效"
+    timeline_text = (
+        f"当前任意商品按 {duration} 秒标准档出片，{n_variants} 条。"
+        f"每条都只用一张参考图，产品全程留在原场景中{voice_note}。"
+    )
     st.markdown(
         f'<div class="timeline-engine-card">⚡ 工业时序调度引擎状态：{timeline_text}</div>',
         unsafe_allow_html=True,
@@ -3199,6 +3211,8 @@ def render_mode_c_ui():
                     reference_images=active_refs,
                     voiceover_enabled=voiceover_enabled,
                     voiceover_script=voiceover_script,
+                    category=category,
+                    selling_points=selling_points,
                 )
             if pack.get("gateway_logs"):
                 for event in pack["gateway_logs"]:
@@ -3878,8 +3892,18 @@ else:
                     "1:1 方图 (社交贴图)",
                 ],
             )
-            default_dur = int(prod_data.get("建议时长", 25))
-            p_duration = st.slider("精准成片时长 (秒)", 15, 60, default_dur)
+            suggested = clamp_mode_c_duration(prod_data.get("建议时长", 15))
+            p_duration = st.selectbox(
+                "成片时长档位",
+                [15, 10, 30],
+                index=[15, 10, 30].index(suggested),
+                format_func=lambda seconds: {
+                    15: "15秒（旗舰带货 · 推荐 · 完播率最高）",
+                    10: "10秒（极速钩子 · 高奢氛围特写）",
+                    30: "30秒（品牌展厅 · 亚马逊/独立站详情页）",
+                }[seconds],
+            )
+            st.caption("💡 算法提示：TikTok / Reels 官方推荐 15 秒黄金带货周期，完播转化率达长视频的 3 倍以上。")
             bill = pricing_label(p_duration, p_aspect)
             st.info(f"匹配计费口径：**{bill}**")
 
