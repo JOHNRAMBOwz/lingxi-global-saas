@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """模式 C 三段式分镜头装配线。
 
-无线充成片按开场留缝、磁吸贴平、吸附定格三段生成。
-每一镜从上一镜末帧接着拍，避免正面已坐稳后硬切回悬空。
-吸附声落在第二镜贴平时刻，再写入充电提示音和商务底噪。
+无线充成片全程锁定参考图里的坐稳姿态。
+三段只换机位，手机不离开支架，也不再表演一次吸附。
+音轨保留商务底噪和讲解，第 4 秒写入轻柔充电提示音。
 """
 
 from __future__ import annotations
@@ -39,42 +39,36 @@ AUDIO_RATE = 48000
 TARGET_PEAK_DB = -16.0
 PEAK_DB_MIN = -18.0
 PEAK_DB_MAX = -14.0
-SNAP_AT = 5.2
-CHIME_AT = 5.7
-SHOT2_SEAT_OFFSET = 1.7
+CHIME_AT = 4.0
 FINAL_NAME = "final_commercial_ad.mp4"
 
 SHOT1_PROMPT = (
-    "Silent commercial product shot. Open on the front of the exact foldable charging stand from the reference image. "
-    "Keep the full stand, hinge, base, and tabletop visible. By the end of this shot, the phone is held a few centimeters "
-    "in front of the magnetic pad, not seated yet. Do not invent vents, holes, lights, or a different stand back. "
-    "No hands, no extra text, no scene change. Do not crop down to a phone edge. Vertical 9:16."
+    "Silent commercial product shot. Open on the clean front view of the exact foldable charging stand from the reference image, "
+    "set on a premium executive desk. The phone is already seated securely upright on the magnetic pad from the very first frame. "
+    "A controlled, cinematic eye-level push-in reveals the complete product, sturdy base, and desktop ambiance. "
+    "Lock stand geometry, metallic finish, and base. Strictly no empty stand, no floating phone, no hands, no text artifacts, "
+    "no scene change. Do not crop down to a phone edge. Vertical 9:16."
 )
-SHOT2_PROMPT_FRONT = (
-    "Silent commercial product shot. Continue the magnetic approach from the previous pose. "
-    "Only the front reference is available, so keep the stand identical to that image. "
-    "The phone starts a few centimeters in front of the pad and is pulled flush. After the seat, the phone stays attached. "
-    "Do not invent a new stand back, no grille, no extra holes. The pad stays dark metal. No halo, no white ring, no glow. "
-    "Keep the full stand readable. No hands. Vertical 9:16."
+SHOT2_PROMPT = (
+    "Silent commercial product shot. Cinematic cut to a three-quarter side view of the exact same charging stand. "
+    "The phone remains securely seated and attached to the pad without moving. The camera glides smoothly to showcase "
+    "the precision folding metal hinge and slim profile of the stand. Keep the stand back, hinge, base, and thickness "
+    "strictly identical to the reference image. Strictly no empty stand, no detaching phone, no vents, no grilles, "
+    "no extra holes, no glowing rings, no white light halos, no lightning icons. The pad stays clean dark matte metal. "
+    "Keep base fully in frame. No hands. Vertical 9:16."
 )
-SHOT2_PROMPT_SIDE = (
-    "Silent commercial product shot. Continue from the same side-gap pose: the phone is still a few centimeters in front "
-    "of the magnetic pad. Use the side-gap reference for the opening pose and the front reference for product identity. "
-    "The magnet pulls the phone straight in until the back seats flush. After the seat, the phone stays attached. "
-    "Keep the stand back, hinge, base, and thickness identical to the reference. Do not add a grille, holes, or indicator lights. "
-    "The pad stays dark metal. No halo, no white ring, no glow, no lightning icon. Keep the phone and the stand base in frame. "
-    "No hands. Vertical 9:16."
-)
+SHOT2_PROMPT_FRONT = SHOT2_PROMPT
+SHOT2_PROMPT_SIDE = SHOT2_PROMPT
 SHOT3_PROMPT = (
-    "Silent commercial product shot. The phone stays seated on the same charging stand for the entire shot. "
-    "Do not show an empty stand. Keep the full stand and base readable; do not crop to a phone edge. "
-    "Move slowly from the side back to a centered front hold. The lock screen stays the original 14:15 screen, "
-    "with only a small charging mark on the phone screen. The charging pad stays dark metal. "
-    "No halo, no white ring, no lightning icon. No hands. Vertical 9:16."
+    "Silent commercial product shot. Smooth pull-back transition back to the hero centered front packshot. "
+    "The phone remains firmly seated on the stand. The lock screen stays the crisp original 14:15 display, "
+    "with only a subtle clean charging indicator on the phone screen. The charging pad stays unlit dark metal. "
+    "Absolutely no empty stand, no white screen burnout, no extra accessories. End on a calm, stable commercial packshot "
+    "showing the complete charging stand and base. No hands. Vertical 9:16."
 )
 CONTINUITY_PREFIX = (
     "The first reference image is the last frame of the previous shot. "
-    "Start from that exact pose and continue the same action. "
+    "The phone is already securely seated throughout the entire video. Keep that exact seated pose. "
 )
 
 
@@ -101,7 +95,7 @@ class ShotSpec:
 @dataclass
 class TimelineAudioSpec:
     duration: float = 15.0
-    snap_at: float = SNAP_AT
+    snap_at: float = 0.0
     chime_at: float = CHIME_AT
     snap_wav: str = ""
     chime_wav: str = ""
@@ -230,33 +224,29 @@ def _peak_and_rms(samples: Sequence[float]) -> tuple:
     return peak, rms, peak_index
 
 
-def synthesize_snap_wav(path: Path, rate: int = AUDIO_RATE) -> Path:
-    """低沉机械咔哒：短促噪声冲击加低频回弹。"""
-    duration = 0.16
-    total = int(rate * duration)
-    rng = random.Random(38)
-    samples = []
-    for index in range(total):
-        t = index / float(rate)
-        click = (rng.random() * 2.0 - 1.0) * math.exp(-t * 90.0)
-        body = math.sin(2.0 * math.pi * 118.0 * t) * math.exp(-t * 28.0)
-        knock = math.sin(2.0 * math.pi * 62.0 * t) * math.exp(-t * 18.0)
-        samples.append(0.72 * click + 0.55 * body + 0.38 * knock)
-    _write_wav(path, samples, rate)
-    return path
-
-
 def synthesize_chime_wav(path: Path, rate: int = AUDIO_RATE) -> Path:
-    """清脆双频充电提示音。"""
-    duration = 0.55
+    """轻柔低频双音节充电提示音。"""
+    duration = 0.78
     total = int(rate * duration)
     samples = []
     for index in range(total):
         t = index / float(rate)
-        env = math.exp(-t * 5.4)
-        high = math.sin(2.0 * math.pi * 1318.5 * t)
-        mid = math.sin(2.0 * math.pi * 987.8 * t)
-        samples.append(env * (0.62 * high + 0.48 * mid))
+        first = 0.0
+        if t < 0.34:
+            env = math.sin(math.pi * min(1.0, t / 0.34)) ** 1.4
+            first = env * (
+                0.62 * math.sin(2.0 * math.pi * 392.0 * t)
+                + 0.22 * math.sin(2.0 * math.pi * 196.0 * t)
+            )
+        second = 0.0
+        local = t - 0.28
+        if local >= 0.0:
+            env = math.sin(math.pi * min(1.0, local / 0.46)) ** 1.3
+            second = env * (
+                0.58 * math.sin(2.0 * math.pi * 493.9 * local)
+                + 0.18 * math.sin(2.0 * math.pi * 246.9 * local)
+            )
+        samples.append(0.42 * first + 0.38 * second)
     _write_wav(path, samples, rate)
     return path
 
@@ -403,28 +393,22 @@ def mix_voiceover_into_timeline(mix_wav: Path, voice_wav: Path, output_wav: Path
 
 
 def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = None) -> TimelineAudioSpec:
-    """生成 snap.wav、chime.wav、底噪，并混合成时间线。峰值锁在 -16 dB。"""
+    """生成轻柔充电提示音和底噪，并混合成时间线。峰值锁在 -16 dB。不写入吸附咔哒声。"""
     spec = spec or TimelineAudioSpec()
     output_dir.mkdir(parents=True, exist_ok=True)
-    snap_path = Path(spec.snap_wav) if spec.snap_wav else output_dir / "snap.wav"
     chime_path = Path(spec.chime_wav) if spec.chime_wav else output_dir / "chime.wav"
     bed_path = Path(spec.bed_wav) if spec.bed_wav else output_dir / "room_bed.wav"
     mix_path = Path(spec.mix_wav) if spec.mix_wav else output_dir / "timeline_mix.wav"
 
-    if not snap_path.is_file():
-        synthesize_snap_wav(snap_path)
-        _log(f"[audio] 未找到外部吸附声，已生成 {snap_path}")
-    if not chime_path.is_file():
-        synthesize_chime_wav(chime_path)
-        _log(f"[audio] 未找到外部充电提示音，已生成 {chime_path}")
+    synthesize_chime_wav(chime_path)
+    _log(f"[audio] 已生成轻柔充电提示音 {chime_path}")
     if not bed_path.is_file():
         synthesize_bed_wav(bed_path, spec.duration)
         _log(f"[audio] 已生成商务底噪 {bed_path}")
 
     bed, rate = _read_wav(bed_path)
-    snap, snap_rate = _read_wav(snap_path)
     chime, chime_rate = _read_wav(chime_path)
-    if snap_rate != rate or chime_rate != rate:
+    if chime_rate != rate:
         raise RuntimeError("音效采样率与底噪不一致")
 
     total = int(round(spec.duration * rate))
@@ -439,8 +423,7 @@ def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = N
             if 0 <= dest < total:
                 mix[dest] += sample * gain
 
-    _stamp(snap, spec.snap_at, 0.95)
-    _stamp(chime, spec.chime_at, 0.72)
+    _stamp(chime, spec.chime_at, 0.85)
 
     peak, _rms, peak_index = _peak_and_rms(mix)
     target = _db_to_amp(TARGET_PEAK_DB)
@@ -452,11 +435,11 @@ def build_timeline_audio(output_dir: Path, spec: Optional[TimelineAudioSpec] = N
     peak, rms, peak_index = _peak_and_rms(mix)
     _log(
         "[audio] 时间线对齐: "
-        f"snap={spec.snap_at:.3f}s, chime={spec.chime_at:.3f}s, "
+        f"snap=off, chime={spec.chime_at:.3f}s, "
         f"peak={_amp_to_db(peak):.2f} dB @ {peak_index / float(rate):.3f}s, "
         f"rms={_amp_to_db(rms):.2f} dB"
     )
-    spec.snap_wav = str(snap_path)
+    spec.snap_wav = ""
     spec.chime_wav = str(chime_path)
     spec.bed_wav = str(bed_path)
     spec.mix_wav = str(mix_path)
@@ -505,11 +488,9 @@ def normalize_charger_duration(duration: int) -> int:
 
 
 def charger_audio_marks(duration: int) -> tuple:
-    """15 秒片在 5.2 秒贴平、5.7 秒提示充电。更长成片按同一比例后移。"""
+    """方案 A 不放吸附声。15 秒片在 4.0 秒写入轻柔充电提示音，更长成片按同一比例后移。"""
     scale = normalize_charger_duration(duration) / 15.0
-    snap_at = SNAP_AT * scale
-    chime_at = CHIME_AT * scale
-    return snap_at, chime_at
+    return None, CHIME_AT * scale
 
 
 def default_charger_voiceover(product_name: str, duration: int, variant: str = "A") -> str:
@@ -526,7 +507,7 @@ def default_charger_voiceover(product_name: str, duration: int, variant: str = "
     if seconds <= 15:
         lines = {
             "A": f"Meet the {name}. It holds your phone upright and charges it on the desk, with no cable in the way.",
-            "B": f"Bring the phone to the {name}. The magnetic pad seats it flush, and wireless charging starts.",
+            "B": f"The {name} holds your phone upright on the magnetic pad and starts wireless charging.",
             "C": f"The {name} folds flat for travel, then opens to hold and charge your phone.",
         }
     elif seconds <= 30:
@@ -536,8 +517,8 @@ def default_charger_voiceover(product_name: str, duration: int, variant: str = "
                 "The magnetic pad holds the phone in place, so the desk stays clear of cables."
             ),
             "B": (
-                f"Watch the {name} take the phone. A small gap closes, the magnetic pad seats the phone flush, "
-                "and wireless charging begins without plugging in a cable."
+                f"The {name} keeps the phone upright on the magnetic pad. "
+                "Wireless charging begins without plugging in a cable."
             ),
             "C": (
                 f"The {name} is built to fold. Close it for a bag, open it on the desk, "
@@ -552,8 +533,8 @@ def default_charger_voiceover(product_name: str, duration: int, variant: str = "
                 "Use it for video calls, bedside charging, or a clean workstation."
             ),
             "B": (
-                f"Here is how the {name} charges. The phone approaches the magnetic pad, the gap closes, "
-                "and the phone seats flush. Wireless charging starts, and the pad itself stays dark metal. "
+                f"Here is how the {name} charges. The phone stays upright on the magnetic pad. "
+                "Wireless charging starts, and the pad itself stays dark metal. "
                 "No cable hunt, and no extra dock beside the laptop."
             ),
             "C": (
@@ -580,7 +561,7 @@ def charger_three_shot_timeline(
     primary = str(Path(primary_image_path).resolve())
     side = str(Path(side_gap_image_path).resolve()) if side_gap_image_path else ""
     shot2_refs = [side, primary] if side else [primary]
-    shot2_prompt = SHOT2_PROMPT_SIDE if side else SHOT2_PROMPT_FRONT
+    shot2_prompt = SHOT2_PROMPT
     variant = (variant or "A").upper()
     shots = [
         ShotSpec(
@@ -589,7 +570,7 @@ def charger_three_shot_timeline(
             duration=shot1,
             start=0.0,
             end=shot1,
-            camera="front open, phone still a few centimeters off the pad",
+            camera="front push-in, phone already seated",
             reference_images=[primary],
             prompt=SHOT1_PROMPT,
             base_prompt=SHOT1_PROMPT,
@@ -600,7 +581,7 @@ def charger_three_shot_timeline(
             duration=shot2,
             start=shot1,
             end=shot1 + shot2,
-            camera="continue approach, pull flush, phone stays attached",
+            camera="three-quarter side, phone stays seated",
             reference_images=shot2_refs,
             prompt=shot2_prompt,
             base_prompt=shot2_prompt,
@@ -611,7 +592,7 @@ def charger_three_shot_timeline(
             duration=shot3,
             start=shot1 + shot2,
             end=float(seconds),
-            camera="phone stays seated, return to centered front hold",
+            camera="pull back to centered front packshot, phone stays seated",
             reference_images=[primary] + ([side] if side else []),
             prompt=SHOT3_PROMPT,
             base_prompt=SHOT3_PROMPT,
@@ -836,7 +817,7 @@ def _encode_frames(ffmpeg: str, frame_dir: Path, frame_count: int, output_path: 
 
 
 def _simulate_shot(shot: ShotSpec, output_path: Path, ffmpeg: str) -> Path:
-    """本地模拟分镜。第二镜从上一镜末帧起步，贴平落在本镜 1.7 秒。"""
+    """本地模拟分镜。三段都保持参考图里的坐稳姿态，只做缓慢推近或拉回。"""
     refs = [Path(item) for item in shot.reference_images if item and Path(item).is_file()]
     continuity = Path(shot.continuity_image) if shot.continuity_image else None
     if continuity is not None and not continuity.is_file():
@@ -859,18 +840,12 @@ def _simulate_shot(shot: ShotSpec, output_path: Path, ffmpeg: str) -> Path:
             if shot.index == 1:
                 frame = _zoom_crop(identity, 1.0 + 0.06 * progress, FRAME_W, FRAME_H)
             elif shot.index == 2:
-                # 15 秒片的第二镜从 3.5 秒开始，贴平落在本镜 1.7 秒，也就是成片 5.2 秒。
-                seat_offset = SHOT2_SEAT_OFFSET * (float(shot.duration) / 4.5)
-                seat_frame = int(round(seat_offset * FPS))
                 start_frame = _cover_resize(start_image, FRAME_W, FRAME_H)
-                end_frame = _cover_resize(identity, FRAME_W, FRAME_H)
-                if index <= max(1, seat_frame - 2):
+                side_frame = _zoom_crop(identity, 1.05, FRAME_W, FRAME_H)
+                if index == 0:
                     frame = start_frame
-                elif index >= seat_frame:
-                    frame = end_frame
                 else:
-                    alpha = (index - (seat_frame - 2)) / 2.0
-                    frame = _blend(start_frame, end_frame, alpha)
+                    frame = _blend(start_frame, side_frame, min(1.0, progress / 0.35))
             else:
                 start_frame = _cover_resize(start_image, FRAME_W, FRAME_H)
                 hold_frame = _zoom_crop(identity, 1.02, FRAME_W, FRAME_H)
@@ -1020,11 +995,6 @@ def apply_shot_continuity(shot: ShotSpec, previous_frame: Path) -> None:
             refs.append(item)
     shot.reference_images = refs
     prompt = shot.base_prompt or shot.prompt
-    if shot.index == 2:
-        prompt = prompt.replace(
-            "Only the front reference is available, so keep the stand identical to that image. ",
-            "The previous frame sets the opening pose. Keep the stand identical to the front reference. ",
-        )
     if not prompt.startswith(CONTINUITY_PREFIX):
         prompt = CONTINUITY_PREFIX + prompt
     shot.prompt = prompt
@@ -1100,7 +1070,7 @@ def run_industrial_charging_station_pipeline(
     ffmpeg = detect_ffmpeg()
     duration = normalize_charger_duration(duration)
     variant = (variant or "A").upper()
-    snap_at, chime_at = charger_audio_marks(duration)
+    _snap_at, chime_at = charger_audio_marks(duration)
     shots = charger_three_shot_timeline(
         str(primary),
         str(side) if side else None,
@@ -1110,8 +1080,9 @@ def run_industrial_charging_station_pipeline(
     _log(f"[pipeline] 无线充 {duration} 秒三分镜装配线启动，变体 {variant}")
     _log(f"[pipeline] 模式: {'本地模拟' if simulate else '接口渲染'}")
     _log(f"[pipeline] 正面图: {primary}")
-    _log(f"[pipeline] 侧面间隙图: {side if side else '未提供，Shot 2 回退到正面图'}")
-    _log(f"[pipeline] 吸附声 {snap_at:.3f}s，充电提示音 {chime_at:.3f}s")
+    _log(f"[pipeline] 侧面参考图: {side if side else '未提供，Shot 2 使用正面坐稳图'}")
+    _log("[pipeline] 方案 A：手机全程坐稳，不写入吸附声")
+    _log(f"[pipeline] 充电提示音 {chime_at:.3f}s")
     for shot in shots:
         _log(
             f"[shot-plan] Shot {shot.index} {shot.name} "
@@ -1134,7 +1105,7 @@ def run_industrial_charging_station_pipeline(
 
     audio_spec = build_timeline_audio(
         out_dir,
-        TimelineAudioSpec(duration=float(duration), snap_at=snap_at, chime_at=chime_at),
+        TimelineAudioSpec(duration=float(duration), snap_at=0.0, chime_at=chime_at),
     )
     spoken = (voiceover_text or "").strip()
     if spoken:
@@ -1156,8 +1127,9 @@ def run_industrial_charging_station_pipeline(
         "voiceover": spoken,
         "product_name": product_name,
         "shots": [asdict(shot) for shot in shots],
-        "snap_at": snap_at,
+        "snap_at": None,
         "chime_at": chime_at,
+        "plan": "A-seated",
         "video_duration": video_duration,
         "audio": audio_metrics,
         "ffmpeg": ffmpeg,
