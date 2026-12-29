@@ -3,7 +3,7 @@
 
 任意商品只提交一次视频生成，使用一张参考图。
 产品全程留在原场景中，不再拆成多段再拼接。
-音轨保留很轻的书房空气声和英文讲解。无线充在 1.5 秒写入充电提示音。峰值由讲解锁在 -16 dB。
+音轨只保留很轻的书房空气声和英文讲解。无线充在 1.5 秒写入充电提示音。峰值由讲解锁在 -16 dB。开场和片尾底噪必须低于 -48 dB，避免再把电流声抬成背景噪音。
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ from multishot_ad_engine import (
 )
 
 
+QUIET_ROOM_RMS_MAX_DB = -48.0
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ENDPOINT = "https://www.aicost.me/v1"
 DEFAULT_MODEL_ID = "seedance-2.5"
@@ -650,6 +651,34 @@ def build_room_voice_mix(
     return final_mix
 
 
+def _window_rms_db(samples, rate: int, start: float, end: float) -> float:
+    left = max(0, int(round(start * rate)))
+    right = min(len(samples), int(round(end * rate)))
+    window = samples[left:right]
+    if not window:
+        return -120.0
+    energy = sum(sample * sample for sample in window) / float(len(window))
+    return _amp_to_db(energy ** 0.5)
+
+
+def assert_quiet_room_tone(audio_path: Path, film_seconds: float) -> dict:
+    """开场和片尾只能是很轻的空气声。大声底噪不能进入成片。"""
+    samples, rate = _read_wav(audio_path)
+    opening = _window_rms_db(samples, rate, 0.0, 0.40)
+    tail = _window_rms_db(samples, rate, max(0.0, float(film_seconds) - 1.2), float(film_seconds))
+    metrics = {"opening_rms_db": opening, "tail_rms_db": tail}
+    if opening > QUIET_ROOM_RMS_MAX_DB or tail > QUIET_ROOM_RMS_MAX_DB:
+        raise RuntimeError(
+            "背景噪音没有降下来: "
+            f"opening={opening:.2f} dB, tail={tail:.2f} dB, limit={QUIET_ROOM_RMS_MAX_DB:.1f} dB"
+        )
+    _log(
+        "[audio] 开场和片尾底噪已压住: "
+        f"opening={opening:.2f} dB, tail={tail:.2f} dB"
+    )
+    return metrics
+
+
 def mux_audio(video_path: Path, audio_path: Path, final_path: Path, ffmpeg: str) -> Path:
     final_path.parent.mkdir(parents=True, exist_ok=True)
     _run_ffmpeg(
@@ -785,6 +814,7 @@ def generate_mode_c_hero_video(
     normalize_single_video(raw_path, silent_path, ffmpeg, film_seconds)
     chime_at = HERO_CHIME_AT if charger else None
     audio_path = build_room_voice_mix(out_dir, spoken, ffmpeg, film_seconds, chime_at=chime_at)
+    room_metrics = assert_quiet_room_tone(audio_path, film_seconds)
     final_path = out_dir / FINAL_NAME
     mux_audio(silent_path, audio_path, final_path, ffmpeg)
 
@@ -813,6 +843,7 @@ def generate_mode_c_hero_video(
         "plan": f"continuous-{int(film_seconds)}s-hero",
         "video_duration": video_duration,
         "audio": {key: value for key, value in audio_metrics.items() if key != "samples"},
+        "room_tone": room_metrics,
         "ffmpeg": ffmpeg,
     }
     report_path = out_dir / "assembly_report.json"
