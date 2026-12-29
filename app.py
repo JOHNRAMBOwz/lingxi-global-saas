@@ -2383,7 +2383,9 @@ def _concat_mp4_clips(clips: list) -> bytes:
         if copied.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 32:
             encode_cmd = [
                 ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", out_path,
+                "-c:v", "libx264", "-preset", "slow", "-b:v", "11500k",
+                "-minrate", "11200k", "-maxrate", "11800k", "-bufsize", "23M",
+                "-pix_fmt", "yuv420p", "-an", out_path,
             ]
             encoded = subprocess.run(encode_cmd, capture_output=True)
             if encoded.returncode != 0 or not os.path.isfile(out_path):
