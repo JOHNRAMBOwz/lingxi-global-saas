@@ -1781,7 +1781,7 @@ def run_mode_c_industrial_charger_pipeline(
     product_name="",
 ) -> str:
     """模式 C 无线充一键装配入口。分镜 Prompt 只在后台使用，不回传客户页。"""
-    from industrial_ad_pipeline import run_industrial_charging_station_pipeline
+    from multishot_ad_engine import run_industrial_charging_station_pipeline
 
     kwargs = {
         "side_gap_image_path": side_gap_image_path,
@@ -1826,7 +1826,7 @@ def _run_mode_c_charger_industrial_pack(
     progress_cb=None,
 ) -> dict:
     """无线充客户成片改走三分镜装配线。页面只拿回成片，不展示分镜 Prompt。"""
-    from industrial_ad_pipeline import default_charger_voiceover, normalize_charger_duration
+    from multishot_ad_engine import default_charger_voiceover, normalize_charger_duration
 
     model_profile = resolve_mode_c_model(model_label)
     use_live = bool(_clean_gateway_input(endpoint) and _clean_gateway_input(api_key))
@@ -3115,7 +3115,7 @@ def render_mode_c_ui():
     voiceover_enabled = False
     voiceover_script = ""
     if charger_mvp:
-        from industrial_ad_pipeline import default_charger_voiceover
+        from multishot_ad_engine import default_charger_voiceover
 
         if "mode_c_voiceover_enabled" not in st.session_state:
             st.session_state.mode_c_voiceover_enabled = True
@@ -3139,7 +3139,7 @@ def render_mode_c_ui():
         voice_note = "，并朗读产品讲解" if voiceover_enabled else "，只保留音效"
         timeline_text = (
             f"当前无线充按所选时长出片：{duration} 秒，{n_variants} 条。"
-            f"每条都是正面开场、侧面磁吸合拢、转轴与定格{voice_note}。第二张参考图作为侧面间隙图"
+            f"每条都是开场留出间隙、磁吸贴平、手机保持吸附后回到正面定格{voice_note}。第二张参考图作为侧面间隙图"
         )
     elif duration > 30:
         timeline_text = "当前 60 秒将拆成两段同场景成片后级联，每段都锁定参考图环境，不切换棚拍、草地或其他场景"
