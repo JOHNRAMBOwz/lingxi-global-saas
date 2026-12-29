@@ -173,16 +173,18 @@ def build_mode_c_generic_prompt(
 
 CHARGER_PROMPT_15S = (
     "Silent commercial product film, vertical 9:16, one continuous shot. "
-    "Shot on 35mm cinema lens, crisp optical focus, natural commercial softbox lighting. "
+    "Shot on 35mm cinema lens, natural commercial softbox lighting. "
     "Use this reference photo as the exact phone, charging stand, desk, laptop and bookshelf. "
-    "The phone stays firmly seated upright on the stand for the full 15 seconds. "
-    "Hold a stable front commercial view, complete stand and base stay fully inside the frame with ample headroom. "
-    "The phone screen STAYS CONSTANTLY LIT throughout the entire film. "
-    "Keep the original lock screen sharply readable: 14:15, THURSDAY, December 23, with the dark wallpaper. "
-    "Keep the laptop clock as the large 14:16 from the photo. "
-    "Camera moves only a few degrees with subtle organic breathing motion, maintaining a stable front hero packshot. "
-    "Glass reflections, beveled metal edges, and oak wood grain are razor-sharp and photographic. "
-    "Strictly no grey turned-off screen, no hands, no extra text, no camera zooming too close."
+    "The phone stays firmly seated upright for the full duration. "
+    "Start on the same front view as the photo. "
+    "Make a slow cinematic move: gentle push-in, then a small arc of about 15 to 25 degrees toward a three-quarter front view, then ease back to the opening packshot. "
+    "Keep the lock screen facing camera and readable: 14:15, THURSDAY, December 23. "
+    "Keep the laptop clock as 14:16. "
+    "Show rich glass reflections, metallic beveled edges and oak wood grain. "
+    "Keep the complete stand and base inside the frame. "
+    "Do not turn to the back of the phone. "
+    "Do not invent a magnetic ring, charging halo, or extra screen graphic. "
+    "Do not crop to a single button. No hands. No grey screen."
 )
 
 
@@ -203,11 +205,11 @@ def is_mode_c_charger_product(product_name: str = "", category: str = "", image_
 
 
 def build_mode_c_charger_prompt(duration: int = 15) -> str:
-    """无线充正面常亮定型稿。15 秒使用复盘推荐原文。"""
+    """无线充小弧线定型稿。15 秒使用复盘第八节原文。"""
     seconds = normalize_mode_c_duration(duration)
     if seconds == 15:
         return CHARGER_PROMPT_15S
-    return CHARGER_PROMPT_15S.replace("full 15 seconds", f"full {seconds} seconds")
+    return CHARGER_PROMPT_15S.replace("for the full duration", f"for the full {seconds} seconds")
 
 
 def compile_hero_prompt(
@@ -538,7 +540,7 @@ def _source_can_copy(info: dict, film_seconds: float) -> bool:
         and int(info.get("width") or 0) == FRAME_W
         and int(info.get("height") or 0) == FRAME_H
         and abs(float(info.get("fps") or 0.0) - float(FPS)) <= 0.05
-        and float(info.get("duration") or 0.0) + 0.02 >= float(film_seconds)
+        and abs(float(info.get("duration") or 0.0) - float(film_seconds)) <= 0.04
         and float(info.get("video_bitrate_kbps") or 0.0) >= 11000.0
     )
 
